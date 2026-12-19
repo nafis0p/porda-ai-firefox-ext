@@ -12,7 +12,7 @@ By the grace of Allah 💚, we have developed the world’s first advanced AI so
 >
 > - This is a **Firefox version** derived from the initial open-source release of Porda AI Extension (v1.1.15).
 > - It is **not** the version currently on the Chrome Web Store (upstream's store version is different and closed-source).
-> - The trained AI model is **not included** here (see [The detection model](#the-detection-model) and [Build From Source](#build-from-source)).
+> - The trained AI model is bundled in `assets/porda_model/modelsub/` (see [The detection model](#the-detection-model)).
 
 ## Try Porda AI App That Works Directly on Screen
 
@@ -89,15 +89,11 @@ The original Chrome extension remains available on the
    ```bash
    npm install
    ```
-2. Get the detection model (it is not committed; see below):
-   ```bash
-   npm run fetch-model
-   ```
-3. Build the Firefox extension into `dist/`:
+2. Build the Firefox extension into `dist/`:
    ```bash
    npm run build
    ```
-4. Load it in Firefox, either:
+3. Load it in Firefox, either:
    - **web-ext** (starts Firefox with the extension loaded):
      ```bash
      npm start
@@ -110,21 +106,20 @@ install, sign/package it with AMO (below).
 
 ## The detection model
 
-The trained AI model is **not included** in this repository (same as
-upstream; the model is the author's and `assets/porda_model/*` is gitignored).
-The extension builds and loads without it, but nothing will be detected.
+The trained AI model is bundled in the repository at
+`assets/porda_model/modelsub/` (`model2.json` plus its three weight shards),
+and `npm run build` copies it into `dist/assets/` so the packaged extension
+runs offline with the model included.
 
-`npm run fetch-model` (`tools/convert-store-model.mjs`) obtains the model from
-the published Porda AI extension package, converts the ONNX model to the
-TensorFlow.js graph format this codebase uses, installs it at
-`assets/porda_model/modelsub/model2.json` (+ weight shards), and validates it:
 - Input: `[1, 320, 320, 3]` RGB (NHWC), values scaled to `0..1`.
 - Output: `[1, 19, 2100]`; the decoder reads the first two class columns
-  (`male_head` / `female_head` in the converted model).
-- Needs `python3`, `pip`, and network access on the first run (its ~2.5 GB
-  toolchain is cached in the gitignored `.convert-cache/`).
+  (`male_head` / `female_head` in the bundled model).
 - Validate at any time with `npm run test:model` (runs the model with the
   repo's own `tf.fesm.js`; no browser needed).
+- Optional: `npm run fetch-model` (`tools/convert-store-model.mjs`) regenerates
+  the model from the published Porda AI extension package (needs `python3`,
+  `pip`, and network access on the first run; its ~2.5 GB toolchain is cached
+  in the gitignored `.convert-cache/`).
 
 See [`assets/porda_model/README.md`](assets/porda_model/README.md) for details.
 
@@ -147,7 +142,7 @@ npm run test:model  # validate the model in Node
 | `modules/webpage/` | Content script: finds images/videos on the page, sends them for detection, draws the blur |
 | `src/popup/` | Settings popup |
 | `tools/` | Build script, model conversion script, model test |
-| `assets/` | Icons and the (gitignored) model directory |
+| `assets/` | Icons and the bundled model (`assets/porda_model/modelsub/`) |
 
 ### How it works on Firefox
 
@@ -178,10 +173,9 @@ npm run test:model  # validate the model in Node
 
 ## Publishing to addons.mozilla.org (AMO)
 
-1. Build and create the upload zip (with the model files present):
+1. Build and create the upload zip:
    ```bash
    npm install
-   npm run fetch-model   # optional if the model is already installed
    npm run build
    npm run lint          # expect 0 errors, 0 warnings
    npm run test:model
@@ -194,14 +188,15 @@ npm run test:model  # validate the model in Node
    manifest uses `PordaAI - Blur Haram in Images and Videos`.
 4. **Source code upload**: AMO requires source for minified/bundled code (the
    Vite bundles in `scripts/`). Upload a zip of this repository (without
-   `node_modules/`, `dist/`, `zipped/`, or the gitignored model files) and give
+   `node_modules/`, `dist/`, `zipped/`, or `.convert-cache/`) and give
    the build steps:
    ```bash
    npm ci
    npm run build
    ```
-   The model files are data, generated with `npm run fetch-model`
-   (`tools/convert-store-model.mjs`), not code.
+   The model files in `assets/porda_model/modelsub/` are data bundled in the
+   repository (originally converted with `tools/convert-store-model.mjs`),
+   not code.
 5. **Notes to reviewer**:
    - The detector runs in the Firefox background event page (MV3
      `background.scripts`); it has no offscreen document and no remote code.

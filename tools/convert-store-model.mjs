@@ -5,11 +5,10 @@
  *
  *     node tools/convert-store-model.mjs   (or: npm run fetch-model)
  *
- * Why this exists: the trained model is not in the repository, and the model
- * shipped inside the published extension is a *different* model - an ONNX
+ * Why this exists: the published extension ships a different model - an ONNX
  * YOLOv8n (15 classes) run with ONNX Runtime Web, while this repo loads a
- * TensorFlow.js graph model and decodes 2 class columns. This script converts
- * the store model to the format this repo expects.
+ * TensorFlow.js graph model and decodes 2 class columns. The converted model
+ * is bundled in assets/porda_model/modelsub/; this script regenerates it.
  *
  * Compatibility notes (verified):
  *  - the store model's classes 0 and 1 are male_head / female_head, which are
@@ -25,7 +24,8 @@
  * PyPI on first run.
  *
  * Note: the model is the property of the extension's author (AGPL-3.0 repo).
- * assets/porda_model/* is gitignored, so nothing is committed.
+ * Re-running this script replaces the bundled model files in
+ * assets/porda_model/modelsub/ (which are tracked in the repository).
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";

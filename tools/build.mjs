@@ -61,8 +61,8 @@ if (!existsSync(join(outDir, "assets", "porda_model", "modelsub", "model2.json")
 	console.warn(
 		"\nWARNING: model not present (assets/porda_model/modelsub/model2.json).\n" +
 			"         The extension loads, but nothing will be detected.\n" +
-			"         Obtain it with:  npm run fetch-model\n" +
-			"         (or see assets/porda_model/README.md)."
+			"         It is bundled in the repository; see assets/porda_model/README.md\n" +
+			"         (or regenerate it with: npm run fetch-model)."
 	);
 }
 

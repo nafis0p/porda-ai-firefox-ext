@@ -1,47 +1,54 @@
-# Detection model (not included)
+# Detection model
 
-The trained Porda AI detection model is **not part of this repository**.
-Without it the extension builds and loads, but nothing is detected and the
-background page console shows:
-
-```
-PordaAI: could not load the detection model from "moz-extension://.../assets/porda_model/modelsub/model2.json".
-```
-
-## Where the model goes
-
-The extension loads a TensorFlow.js **graph model** from:
+The trained Porda AI detection model is bundled with the extension in this
+repository:
 
 ```
 assets/porda_model/modelsub/model2.json
-assets/porda_model/modelsub/<weight shards referenced by model2.json>.bin
+assets/porda_model/modelsub/group1-shard1of3.bin
+assets/porda_model/modelsub/group1-shard2of3.bin
+assets/porda_model/modelsub/group1-shard3of3.bin
 ```
 
-The path is set by `MODEL_URL` in `modules/detection/porda_detector.js`.
+The path is set by `MODEL_URL` in `modules/detection/porda_detector.js`. The
+build copies `assets/` into `dist/assets/`, so the packaged extension loads
+the model locally from the extension package.
 
-## Getting the model
-
-The upstream author's original TensorFlow.js model is not public. The
-published extension ships a newer ONNX model; `npm run fetch-model`
-(`tools/convert-store-model.mjs`) downloads that published package, converts
-the model to the TensorFlow.js graph format expected here, installs it into
-`assets/porda_model/modelsub/`, and validates it with `tools/model.test.mjs`.
-It needs `python3`, `pip` and network access on the first run.
-
-## What the model must look like
+## Format
 
 - Format: TensorFlow.js graph model (`"format": "graph-model"`)
 - Input: `[1, 320, 320, 3]`, RGB, values scaled to `0..1`
-- Output: YOLO-style, e.g. `[1, 19, N]` - 4 box values (`cx, cy, w, h`)
-  followed by class scores. The decoder in `modules/detection/porda_detector.js`
-  reads only the first two class columns (`4..5`): class `0` = male,
-  class `1` = female. (The model produced by `npm run fetch-model` names
-  those classes `male_head` and `female_head`; its other 13 classes are
-  ignored by the decoder.)
+- Output: YOLO-style `[1, 19, 2100]`; the decoder in
+  `modules/detection/porda_detector.js` reads the first two class columns
+  (`4..5`): class `0` = male head, class `1` = female head. The bundled model
+  comes from the published Porda AI package and has 15 classes in total
+  (`male_head`, `female_head`, `child_head`, `child_body`, `male_body`,
+  `female_body`, `ladies_dress`, `gents_dress`, `immodest_clothing`,
+  `bare_legs`, `nsfw`, `facial_hair`, `male_face`, `female_face`,
+  `child_face`); the current decoder uses the first two.
 
-After the first successful load the model is cached in the extension's
-IndexedDB (`porda_model104`), so later starts don't read the files again. If
-you replace the model, remove the extension and load it again (or clear that
-IndexedDB entry).
+## Validating
 
-Everything in this folder except this README is ignored by git.
+```bash
+npm run test:model
+```
+
+This loads `assets/porda_model/modelsub/model2.json` with the repo's bundled
+`modules/detection/tfjs/tf.fesm.js`, checks the shapes, and runs the decoder
+path in Node without a browser.
+
+After the first successful load in Firefox the model is cached in the
+extension's IndexedDB (`porda_model104`), so later starts don't read the files
+again. If you replace the model, remove the extension and load it again (or
+clear that IndexedDB entry).
+
+## Regenerating the model (optional)
+
+`npm run fetch-model` (`tools/convert-store-model.mjs`) can rebuild the model
+from the published Porda AI extension package: it downloads the package,
+converts its ONNX model to the TensorFlow.js graph format expected here,
+replaces the files in `assets/porda_model/modelsub/`, and runs
+`tools/model.test.mjs`. It needs `python3`, `pip`, and network access on the
+first run; its toolchain is cached in the gitignored `.convert-cache/`.
+The model itself is the property of the original Porda AI author (see the
+root `LICENSE` and README attribution).

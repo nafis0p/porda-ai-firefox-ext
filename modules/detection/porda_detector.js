@@ -1,8 +1,8 @@
 import * as tf from "./tfjs/tf.fesm.js";
 
-// The trained detection model is NOT included in this repository.
-// Place the TensorFlow.js graph model (model.json + its .bin weight shards) at
-// this path before building. See assets/porda_model/README.md.
+// The trained detection model is bundled with the extension in
+// assets/porda_model/modelsub/ (model2.json + weight shards).
+// See assets/porda_model/README.md.
 const MODEL_URL = browser.runtime.getURL(
   "assets/porda_model/modelsub/model2.json"
 );
@@ -89,7 +89,7 @@ export default class PordaDetector {
     } catch (error) {
       console.error(
         `PordaAI: could not load the detection model from "${MODEL_URL}". ` +
-        "The model is not part of this repository - see assets/porda_model/README.md.",
+        "Check assets/porda_model/modelsub/ (see assets/porda_model/README.md).",
         error
       );
     }
