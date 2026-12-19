@@ -24,15 +24,12 @@ const settingsUpdate = (settings) => {
 };
 
 const settingsUpdateListner = () => {
-    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-        if (request.type == "updateSettings") {
-            sendResponse({ status: "Settings updated in observer" });
+    browser.runtime.onMessage.addListener((request) => {
+        if (request?.type === "updateSettings") {
             settingsUpdate(request.updatedSettings);
-
-            updateSettingsImgProcessing(request.updatedSettings);
-            updateSettingsVideoProcessing(request.updatedSettings);
+            return Promise.resolve({ status: "Settings updated in observer" });
         }
-        return true;
+        return;
     });
 };
 
@@ -128,9 +125,9 @@ const checkIfTabIsActive = async () => {
             //console.log("Document not in focus");
         }
     } catch (error) {
-        //console.error('Error getting current tab ID:', error);
-        if (error.message.includes("Extension context invalidated")) {
-            //It means if extension is reloaded then no longer run contensts scripts and observer
+        // The extension may have been reloaded; content scripts then stop
+        // receiving responses and the observer is no longer useful.
+        if (String(error?.message).includes("Extension context invalidated")) {
             clearInterval(queryIntervalId);
             mutationObserver?.disconnect();
             mutationObserver = null;
@@ -156,6 +153,11 @@ const getscriptsTabid = (tabid, isSiteFacebook) => {
         });
     }
     updateVariable(isSiteFacebook);
+
+    // Scan images that were already on the page once settings are loaded.
+    setTimeout(() => {
+        intervalChecking();
+    }, 10);
 
     document.addEventListener("DOMContentLoaded", function () {
         // document.querySelectorAll('link').forEach(node => {
@@ -206,18 +208,13 @@ const intervalChecking = async () => {
   });
 };
 
-setTimeout(() => {
-    intervalChecking();
-}, 10);
-
-const getCurrentTabId = () => {
-    return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage({ type: "getCurrentTab" }, (response) => {
-            resolve(response);
-        });
-    });
+const getCurrentTabId = async () => {
+    try {
+        return await browser.runtime.sendMessage({ type: "getCurrentTab" });
+    } catch (error) {
+        return null;
+    }
 };
-
 
 export {
     settingsUpdate,

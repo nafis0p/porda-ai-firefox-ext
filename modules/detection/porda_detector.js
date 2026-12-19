@@ -3,8 +3,9 @@ import * as tf from "./tfjs/tf.fesm.js";
 // The trained detection model is NOT included in this repository.
 // Place the TensorFlow.js graph model (model.json + its .bin weight shards) at
 // this path before building. See assets/porda_model/README.md.
-// (Resolves to <extension root>/assets/porda_model/modelsub/model2.json.)
-const MODEL_URL = "../../assets/porda_model/modelsub/model2.json";
+const MODEL_URL = browser.runtime.getURL(
+  "assets/porda_model/modelsub/model2.json"
+);
 
 // IndexedDB key used to cache the model after the first successful load
 const INDEXED_DB_MODEL_KEY = "porda_model104";
@@ -48,12 +49,15 @@ export default class PordaDetector {
     };
 
     try {
-      // Check if WebGL is supported
-      if (tf.engine().backendName !== 'webgl' && tf.ENV.get('WEBGL_VERSION') > 0) {
-        await tf.setBackend('webgl');
-        await tf.ready();
-      } else {
-        // If WebGL is not supported, set CPU as the backend
+      // Prefer WebGL; fall back to the CPU backend when it is unavailable.
+      let webglReady = false;
+      try {
+        webglReady = await tf.setBackend('webgl');
+        if (webglReady) await tf.ready();
+      } catch (_) {
+        webglReady = false;
+      }
+      if (!webglReady) {
         await tf.setBackend('cpu');
         await tf.ready();
       }

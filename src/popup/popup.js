@@ -1,10 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     loadCheckboxStates();
 
-    // document.getElementById('porda-status').addEventListener('click', saveCheckboxStates);
-    // document.getElementById('save').addEventListener('click', saveCheckboxStates);
-
-
     // Attach event listeners to save settings automatically when they change
     document.getElementById('porda-status').addEventListener('change', saveCheckboxStates);
     document.getElementById('whitelist').addEventListener('change', saveCheckboxStates);
@@ -27,17 +23,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('roundbox-video').addEventListener('change', saveCheckboxStates);
     document.getElementById('color-picker-video').addEventListener('input', saveCheckboxStates);
     document.getElementById('accuracy-slider-video').addEventListener('input', saveCheckboxStates);
-    
+
     document.getElementById('initially-img-blur').addEventListener('input', saveCheckboxStates);
     document.getElementById('block-all-image').addEventListener('input', saveCheckboxStates);
-
-
-
-
-
-
-
-
 
     // Update slider value display
     const accuracySlider = document.getElementById('accuracy-slider');
@@ -54,7 +42,8 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 let loadedSettings;
-function saveCheckboxStates() {
+
+async function saveCheckboxStates() {
     const pordaAppStatus = document.getElementById('porda-status').checked;
     const isDetectMale = document.getElementById('male').checked;
     const isDetectFemale = document.getElementById('female').checked;
@@ -65,11 +54,10 @@ function saveCheckboxStates() {
     const isObjectCoverBlur = document.getElementById('object-cover-blur').checked;
     const isObjectCoverColor = document.getElementById('object-cover-color').checked;
     const isBgImgColor = document.getElementById('full-img-color').checked;
-    const isFullImgBlur = false;//document.getElementById('full-img-blur').checked;
+    const isFullImgBlur = false; // document.getElementById('full-img-blur').checked;
     const accuracyScore = document.getElementById('accuracy-slider').value;
     const colorPickerValue = document.getElementById('color-picker').value;
     const isRoundBox = document.getElementById('roundbox').checked;
-
 
     const isObjectCoverBlurVideo = document.getElementById('object-cover-blur-video').checked;
     const isObjectCoverColorVideo = document.getElementById('object-cover-color-video').checked;
@@ -81,26 +69,16 @@ function saveCheckboxStates() {
     const isInitiallyImgBlur = document.getElementById('initially-img-blur').checked;
     const isBlockAllImage = document.getElementById('block-all-image').checked;
 
-
-
-
-
-
-
-
-
-
-
     const targetClasses = [];
-    if (isDetectMale) targetClasses.push(0);//body,face,Head classes will be always default 
-    if (isDetectFemale) targetClasses.push(1);//body,face,head classes will be always default 
-    const accuracyScoreNumber = parseInt(accuracyScore)
-    const accuracyScoreNumberVideo = parseInt(accuracyScoreVideo)
+    if (isDetectMale) targetClasses.push(0); // body, face, head classes will be always default
+    if (isDetectFemale) targetClasses.push(1); // body, face, head classes will be always default
+    const accuracyScoreNumber = parseInt(accuracyScore);
+    const accuracyScoreNumberVideo = parseInt(accuracyScoreVideo);
 
-    const whitelist = loadedSettings.whitelist || [];
+    const whitelist = [...(loadedSettings?.whitelist || [])];
     const isWhitelisted = document.getElementById('whitelist').checked ? false : true;
     const hostname = document.getElementById('hostname').textContent.trim();
-    if (isWhitelisted && !whitelist.includes(hostname)) {
+    if (isWhitelisted && hostname && !whitelist.includes(hostname)) {
         whitelist.push(hostname);
     }
     else if (!isWhitelisted && whitelist.includes(hostname)) {
@@ -115,7 +93,6 @@ function saveCheckboxStates() {
         isDetectAds: isDetectAds,
         isDetectImage: isDetectImage,
         isDetectVideo: isDetectVideo,
-
 
         isObjectCoverBlur: isObjectCoverBlur,
         isObjectCoverColor: isObjectCoverColor,
@@ -134,31 +111,28 @@ function saveCheckboxStates() {
         accuracyScoreNumberVideo: accuracyScoreNumberVideo,
         isRoundBoxVideo: isRoundBoxVideo,
 
-        isInitiallyImgBlur:isInitiallyImgBlur,
-        isBlockAllImage:isBlockAllImage,
-
+        isInitiallyImgBlur: isInitiallyImgBlur,
+        isBlockAllImage: isBlockAllImage,
 
         targetClasses: targetClasses,
         whitelist: whitelist
     };
-    //chrome.storage.local
-    chrome.storage.sync.set({ pordaSettings: pordaSettings }, () => {
-        console.log('Project settings saved');
 
-        // Send message to offscreen with updated settings
-        chrome.runtime.sendMessage({ type: "updateSettings", updatedSettings: pordaSettings })
-            .then(response => {
-                console.log('Message sent to offscreen', response);
-            })
-            .catch(error => {
-                console.error('Error sending message to offscreen', error);
-            });
-
-    });
+    try {
+        await browser.storage.sync.set({ pordaSettings: pordaSettings });
+        // Let the background page know about the new settings
+        await browser.runtime.sendMessage({
+            type: "updateSettings",
+            updatedSettings: pordaSettings,
+        });
+    } catch (error) {
+        console.error('Error saving settings:', error);
+    }
 }
 
-function loadCheckboxStates() {
-    chrome.storage.sync.get(['pordaSettings'], (result) => {
+async function loadCheckboxStates() {
+    try {
+        const result = await browser.storage.sync.get(['pordaSettings']);
         loadedSettings = result.pordaSettings || getDefaultSettings();
 
         document.getElementById('porda-status').checked = loadedSettings.pordaAppStatus;
@@ -175,7 +149,6 @@ function loadCheckboxStates() {
         document.getElementById('accuracy-slider').value = loadedSettings.accuracyScoreNumber;
         document.getElementById('accuracy-value').textContent = loadedSettings.accuracyScore;
         document.getElementById('color-picker').value = loadedSettings.colorPickerValue;
-        document.getElementById('object-cover-blur').checked = loadedSettings.isObjectCoverBlur;
 
         document.getElementById('object-cover-blur-video').checked = loadedSettings.isObjectCoverBlurVideo;
         document.getElementById('object-cover-color-video').checked = loadedSettings.isObjectCoverColorVideo;
@@ -184,27 +157,26 @@ function loadCheckboxStates() {
         document.getElementById('accuracy-slider-video').value = loadedSettings.accuracyScoreNumberVideo;
         document.getElementById('accuracy-value-video').textContent = loadedSettings.accuracyScoreVideo;
         document.getElementById('color-picker-video').value = loadedSettings.colorPickerValueVideo;
-        
+
         document.getElementById('initially-img-blur').checked = loadedSettings.isInitiallyImgBlur;
         document.getElementById('block-all-image').checked = loadedSettings.isBlockAllImage;
 
-
-
-
-
         // Get the current hostname and load whitelist status
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-            const currentTab = tabs[0];
-            const hostname = new URL(currentTab.url).hostname;
-            const host = document.getElementById('hostname');
-            host.textContent = hostname;
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const currentTab = tabs[0];
+        let hostname = "";
+        try {
+            if (currentTab?.url) hostname = new URL(currentTab.url).hostname;
+        } catch (error) {
+            // URL is unavailable on some internal pages.
+        }
+        document.getElementById('hostname').textContent = hostname;
 
-
-            const whitelist = loadedSettings.whitelist || [];
-            const isWhitelisted = whitelist.includes(hostname);
-            document.getElementById('whitelist').checked = isWhitelisted ? false : true;
-        });
-    });
+        const whitelist = loadedSettings.whitelist || [];
+        document.getElementById('whitelist').checked = !whitelist.includes(hostname);
+    } catch (error) {
+        console.error('Error loading settings:', error);
+    }
 }
 
 function getDefaultSettings() {
@@ -233,15 +205,11 @@ function getDefaultSettings() {
         accuracyScoreVideo: "55",
         accuracyScoreNumberVideo: 55,
 
-
         isInitiallyImgBlur: true,
-        isBlockAllImage:false,
-
+        isBlockAllImage: false,
 
         targetClasses: [1],
         whitelist: []
-
-    }
+    };
     return defaultSettings;
-
 }

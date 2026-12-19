@@ -1,30 +1,26 @@
 {
 	"manifest_version": 3,
 	"version": "1.1.15",
-	"name": "PordaAI - Blur Haram objects in Images and Videos - SuperFast Ai for Muslim",
+	"name": "PordaAI - Blur Haram in Images and Videos",
 	"description": "Instantly Blur Haram and NSFW in images and videos. Real-time Ai for Islamic values.",
-	"author": "hijamweb@gmail.com",
 	"permissions": [
 		"storage",
-		"offscreen",
 		"activeTab"
 	],
 	"content_security_policy": {
-		"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
-		"sandbox": "sandbox allow-scripts; script-src 'self' http://localhost:* http://127.0.0.1:*; object-src"
+		"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
 	},
 	"host_permissions": [
 		"<all_urls>"
 	],
 	"action": {
 		"default_title": "PordaAi",
-		"default_popup": "src/popup/popup.html",
-		"type": "module"
+		"default_popup": "src/popup/popup.html"
 	},
-	"minimum_chrome_version": "109",
 	"background": {
-		"service_worker": "src/background.js",
-		"type": "module"
+		"scripts": [
+			"scripts/background/background.js"
+		]
 	},
 	"icons": {
 		"48": "assets/pordaai48.jpg",
@@ -41,19 +37,18 @@
 				"https://*/*",
 				"http://*/*"
 			],
-			"type": "module",
 			"run_at": "document_start"
 		}
 	],
-	"web_accessible_resources": [
-		{
-			"resources": [
-				"src/*"
-			],
-			"matches": [
-				"https://*/*",
-				"http://*/*"
-			]
+	"browser_specific_settings": {
+		"gecko": {
+			"id": "pordaai@pordaai.com",
+			"strict_min_version": "142.0",
+			"data_collection_permissions": {
+				"required": [
+					"none"
+				]
+			}
 		}
-	]
+	}
 }

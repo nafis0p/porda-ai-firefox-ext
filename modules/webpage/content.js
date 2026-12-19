@@ -1,13 +1,9 @@
-function fetchPordaStoredSettings() {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage({ type: 'getStoredSettings' }, (response) => {
-      if (response.settings) {
-        resolve(response.settings);
-      } else {
-        reject(response.error || 'Error fetching settings');
-      }
-    });
-  });
+async function fetchPordaStoredSettings() {
+  const response = await browser.runtime.sendMessage({ type: "getStoredSettings" });
+  if (response?.settings) {
+    return response.settings;
+  }
+  throw new Error(response?.error || "Error fetching settings");
 }
 
 import {
@@ -18,53 +14,42 @@ import {
   checkIfTabIsActive
 } from "./mediaMutation";
 
-const getSenderTabId = () => {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage({ type: 'getSenderTab' }, (response) => {
-      if (chrome.runtime.lastError) {
-        return reject(chrome.runtime.lastError);
-      }
-      resolve(response.tabId);
-    });
-  });
+const getSenderTabId = async () => {
+  const response = await browser.runtime.sendMessage({ type: "getSenderTab" });
+  if (!response?.tabId) {
+    throw new Error("Sender tab not available");
+  }
+  return response.tabId;
 };
 
 
 async function runCommon() {
   try {
     const settings = await fetchPordaStoredSettings();
+    const tabid = await getSenderTabId();
 
-    getSenderTabId().then(tabid => {
-      if (window.self === window.top) {
-        if (!settings.pordaAppStatus) {
-          //console.log("Porda Extension is Off")
-          return
-        }
+    if (window.self !== window.top) return;
+    if (!settings.pordaAppStatus) {
+      return;
+    }
 
-        const hostname = window.location.hostname;
-        if (settings.whitelist.includes(hostname)) {
-          return
-        }
+    const hostname = window.location.hostname;
+    if ((settings.whitelist || []).includes(hostname)) {
+      return;
+    }
 
-        if (settings.isInitiallyImgBlur){
-        insertStyle()
-        }
+    if (settings.isInitiallyImgBlur) {
+      insertStyle();
+    }
 
-        const isSiteFacebook = hostname.includes("fb.com") || hostname.includes("facebook.com");
+    const isSiteFacebook = hostname.includes("fb.com") || hostname.includes("facebook.com");
 
-        settingsUpdate(settings);
-        settingsUpdateListner();
-        getscriptsTabid(tabid, isSiteFacebook);
-        runObserving();
-
-      }
-    }).catch(error => {
-      console.error('Error getting current tab ID:', error);
-
-    });
-
+    settingsUpdate(settings);
+    settingsUpdateListner();
+    getscriptsTabid(tabid, isSiteFacebook);
+    runObserving();
   } catch (error) {
-    console.error('Settings error:', error);
+    console.error("Settings error:", error);
   }
 }
 

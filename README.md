@@ -1,18 +1,18 @@
-# Welcome to Porda AI Extension!
+# Porda AI Extension — Firefox
 
 Introducing **Porda AI**, an innovative application designed to be your everyday AI companion, empowering the Muslim community to maintain modesty in the digital realm by blurring and covering non-mahram and haram objects in your browser.
 
+This repository is the **Firefox port** of the open-source Porda AI Extension (originally by [hijam-git](https://github.com/hijam-git/porda-ai-extension), licensed AGPL-3.0). It is rebuilt around Firefox's WebExtension platform: it runs the AI detector directly inside the Firefox background event page, uses the promise-based `browser.*` API everywhere, and ships a native Firefox MV3 manifest — no Chrome offscreen document or service-worker emulation.
+
 In today’s digital landscape, encountering haram and non-mahram content in images and videos is a significant challenge. Whether browsing social media, news portals, watching documentaries, or simply surfing the web, non-mahram content can appear unexpectedly. According to Islamic teachings, gazing upon non-mahram content is strictly haram, yet avoiding it can be difficult in the digital age.
 
-By the grace of Allah 💚, we have developed the world’s first advanced AI solution. This cutting-edge technology automatically blurs haram objects in real-time, protecting you and your family from unwelcome content in videos and images.
+By the grace of Allah 💚, we have developed the world’s first advanced AI solution. This cutting-edge technology automatically blurs haram objects in real-time, protecting you and your family from unwanted content in videos and images.
 
 > **About this repository**
 >
-> This repository contains an **initial version** of the Porda AI Extension, released as open source.
-> It is **not** the version currently on the Chrome Web Store. The current store version is different and is not open-source at this time.
->
-> The trained AI model is **not included** here (see [Build From Source](#build-from-source)).
-
+> - This is a **Firefox version** derived from the initial open-source release of Porda AI Extension (v1.1.15).
+> - It is **not** the version currently on the Chrome Web Store (upstream's store version is different and closed-source).
+> - The trained AI model is **not included** here (see [The detection model](#the-detection-model) and [Build From Source](#build-from-source)).
 
 ## Try Porda AI App That Works Directly on Screen
 
@@ -67,55 +67,192 @@ By the grace of Allah 💚, we have developed the world’s first advanced AI so
 💠 **Low Resource Consumption:**
 - Optimized to run efficiently on both desktop and mobile devices, ensuring it does not slow down your device or impact other tasks.
 
-## Limitations
+## Requirements
 
-- Initially, we focused on publishing the project as a Minimum Viable Product (MVP), so there are some limitations.
-- We've prioritized detecting common objects first. As a result, the extension may not accurately detect more complex objects.
-- The extension works well with images, but video detection may not be perfect for every frame. You can turn off video detection if needed.
-- The extension works on most websites, but there are a few where it may not function correctly. Detection can be turned off on those sites.
-- For Android, a third-party app (Kiwi) is needed, which may limit functionality. We are actively developing a dedicated version for Android.
-- We are actively working to resolve these issues and regularly update the extension to improve its performance.
+- **Firefox 142 or newer** (desktop or Firefox for Android).
+  `browser_specific_settings.gecko.strict_min_version` is `142.0` because
+  Firefox's required `data_collection_permissions` manifest key needs 140+
+  (142+ on Android).
+- **Node.js 18+** for building from source.
 
-## Tips
+## Install
 
-- For the best experience, use the Chrome browser.
-- If you don't need detection on a particular website, you can turn off detection for that site in the settings.
-- Use the Porda AI app on your computer for direct screen integration on any app.
-- For optimal performance, keep the accuracy setting at 40% or lower.
-- If it suddenly stops working, simply reload the extension.
+### From Firefox Add-ons (AMO)
 
-## Download Here
-- **Porda Ai Extension:** [Porda Ai on Chrome Web Store](https://chromewebstore.google.com/detail/pordaai-realtime-haramblu/ofhlminijomemliahkjjbgcbfoimjiaj)
+Once published, install it from addons.mozilla.org (search for **PordaAI**).
+The original Chrome extension remains available on the
+[Chrome Web Store](https://chromewebstore.google.com/detail/pordaai-realtime-haramblu/ofhlminijomemliahkjjbgcbfoimjiaj) for Chrome users.
 
-## Build From Source
+### From source (temporary add-on)
 
-> **Note:** The trained AI model is **not included** in this repository.
-> The code builds and loads without it, but nothing will be detected.
-> See [`assets/porda_model/README.md`](assets/porda_model/README.md) for where the model goes and what format it needs.
-
-1. Install [Node.js](https://nodejs.org/) (v18 or newer).
-2. Install dependencies:
+1. Install dependencies:
    ```bash
    npm install
    ```
-3. Build the content script and the offscreen (AI) script:
+2. Get the detection model (it is not committed; see below):
+   ```bash
+   npm run fetch-model
+   ```
+3. Build the Firefox extension into `dist/`:
    ```bash
    npm run build
-   npm run build_offscreen
    ```
-   This creates the `scripts/` folder.
-4. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select this folder.
+4. Load it in Firefox, either:
+   - **web-ext** (starts Firefox with the extension loaded):
+     ```bash
+     npm start
+     ```
+   - or manually: open `about:debugging#/runtime/this-firefox`, click
+     **Load Temporary Add-on…**, and select `dist/manifest.json`.
+
+The temporary add-on is removed when Firefox restarts. For a persistent
+install, sign/package it with AMO (below).
+
+## The detection model
+
+The trained AI model is **not included** in this repository (same as
+upstream; the model is the author's and `assets/porda_model/*` is gitignored).
+The extension builds and loads without it, but nothing will be detected.
+
+`npm run fetch-model` (`tools/convert-store-model.mjs`) obtains the model from
+the published Porda AI extension package, converts the ONNX model to the
+TensorFlow.js graph format this codebase uses, installs it at
+`assets/porda_model/modelsub/model2.json` (+ weight shards), and validates it:
+- Input: `[1, 320, 320, 3]` RGB (NHWC), values scaled to `0..1`.
+- Output: `[1, 19, 2100]`; the decoder reads the first two class columns
+  (`male_head` / `female_head` in the converted model).
+- Needs `python3`, `pip`, and network access on the first run (its ~2.5 GB
+  toolchain is cached in the gitignored `.convert-cache/`).
+- Validate at any time with `npm run test:model` (runs the model with the
+  repo's own `tf.fesm.js`; no browser needed).
+
+See [`assets/porda_model/README.md`](assets/porda_model/README.md) for details.
+
+## Development
+
+```bash
+npm run build       # build content script + background/detector + static files into dist/
+npm run lint        # web-ext lint -s dist
+npm run package     # web-ext build -s dist -a zipped --overwrite-dest
+npm start           # run in Firefox (web-ext run -s dist)
+npm run test:model  # validate the model in Node
+```
 
 ### Project structure
 
 | Path | What it does |
 |---|---|
-| `src/background.js` | Service worker: stores settings, creates the offscreen document, forwards results to tabs |
-| `modules/offscreen/` | Runs the AI model (TensorFlow.js) on images and video frames |
+| `src/background.js` | Firefox background event page: settings, message routing, detection lifecycle, image fallback helper |
+| `modules/detection/` | Runs the AI model (TensorFlow.js) on images and video frames: detector, image queue/cache, detection manager |
 | `modules/webpage/` | Content script: finds images/videos on the page, sends them for detection, draws the blur |
 | `src/popup/` | Settings popup |
+| `tools/` | Build script, model conversion script, model test |
+| `assets/` | Icons and the (gitignored) model directory |
 
-Images and video frames are sent to the offscreen document with a **task ID**; the result comes back as a separate message carrying the same ID, so the page knows which image or video it belongs to.
+### How it works on Firefox
+
+- Firefox MV3 `background.scripts` runs an **event page**, which has a DOM.
+  The TensorFlow.js detector therefore runs directly in the background page;
+  no offscreen document, offscreen permission, or service-worker shims are
+  needed.
+- Content scripts find images/videos and send them to the background with
+  `browser.runtime.sendMessage`. The background sends results back to the
+  originating tab/frame with `browser.tabs.sendMessage`, tagged with a
+  **task ID** so the page knows which image or video the result belongs to.
+- Everything uses Firefox's promise-based `browser.*` WebExtension API.
+- `vite` bundles `modules/webpage/content.js` into an IIFE content script and
+  `src/background.js` (with the detector and TensorFlow.js) into a single
+  background script; `tools/build.mjs` assembles `dist/`.
+
+### Permissions and privacy
+
+- `storage` — save user settings and the site whitelist.
+- `host_permissions: <all_urls>` — content script runs on pages and the
+  background loads media for local detection.
+- All processing is local. The extension sends no data to any server. The only
+  outbound activity is opening a few author web links (`tabs.create` on
+  install/update and links in the popup).
+- `manifest.json` declares `data_collection_permissions: { required: ["none"] }`
+  (required for new AMO submissions).
+- The popup is self-contained (no remote stylesheets or fonts).
+
+## Publishing to addons.mozilla.org (AMO)
+
+1. Build and create the upload zip (with the model files present):
+   ```bash
+   npm install
+   npm run fetch-model   # optional if the model is already installed
+   npm run build
+   npm run lint          # expect 0 errors, 0 warnings
+   npm run test:model
+   npm run package       # -> zipped/*.zip (manifest.json at the zip root)
+   ```
+2. Sign in at <https://addons.mozilla.org/developers/> → **Submit a New
+   Add-on** → **On this site** (public listing) → upload the zip from `zipped/`.
+3. Fill in the listing (name, summary, description, category, 128 px icon,
+   screenshots). Note Firefox limits add-on names to 45 characters; the
+   manifest uses `PordaAI - Blur Haram in Images and Videos`.
+4. **Source code upload**: AMO requires source for minified/bundled code (the
+   Vite bundles in `scripts/`). Upload a zip of this repository (without
+   `node_modules/`, `dist/`, `zipped/`, or the gitignored model files) and give
+   the build steps:
+   ```bash
+   npm ci
+   npm run build
+   ```
+   The model files are data, generated with `npm run fetch-model`
+   (`tools/convert-store-model.mjs`), not code.
+5. **Notes to reviewer**:
+   - The detector runs in the Firefox background event page (MV3
+     `background.scripts`); it has no offscreen document and no remote code.
+   - `'wasm-unsafe-eval'` in the CSP is required by TensorFlow.js's WASM
+     backend.
+   - No data is collected (`data_collection_permissions` = `none`).
+6. **Updates**: bump `version` in `manifest.json` (every upload needs a new
+   version), rebuild, and upload again under the same add-on. The
+   `browser_specific_settings.gecko.id` (`pordaai@pordaai.com`) must never
+   change after the first upload.
+7. **Signing from the command line** (optional; needs API keys from
+   <https://addons.mozilla.org/developers/addon/api/key/>):
+   ```bash
+   npx web-ext sign --source-dir dist --artifacts-dir zipped \
+     --channel=unlisted --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+   ```
+   Use `--channel=listed` to submit straight to AMO for review. `--channel=unlisted`
+   gives a self-distributed signed XPI.
+
+### Rights and attribution
+
+Upstream code is licensed **AGPL-3.0** © the original Porda AI author
+(`hijam-git`), and the model belongs to its author. If you publish this
+Firefox port, keep the `LICENSE` and attribution, and publish with the
+author's permission (or from the author's account) where required.
+
+## Limitations
+
+- Initially, the project was published as a Minimum Viable Product (MVP), so
+  there are some limitations.
+- We've prioritized detecting common objects first. As a result, the extension
+  may not accurately detect more complex objects.
+- The extension works well with images, but video detection may not be perfect
+  for every frame. You can turn off video detection if needed.
+- The extension works on most websites, but there are a few where it may not
+  function correctly. Detection can be turned off on those sites.
+- The initial open-source codebase (and this Firefox port) is older than the
+  closed-source Chrome Web Store version; detection classes and behaviour may
+  differ from that version.
+- A third-party browser that supports Firefox extensions is needed on older
+  Android versions; Firefox for Android 142+ is supported directly.
+
+## Tips
+
+- For the best experience, use Firefox 142 or newer.
+- If you don't need detection on a particular website, you can turn off
+  detection for that site in the settings.
+- Use the Porda AI app on your computer for direct screen integration on any app.
+- For optimal performance, keep the accuracy setting at 40% or lower.
+- If it suddenly stops working, simply reload the extension (`about:debugging`
+  for a temporary add-on, or disable/enable it in `about:addons`).
 
 ## 📄 License
 
@@ -143,16 +280,18 @@ initially, though our model and many of our systems were different.
 
 The current Porda AI Extension (the version on the Chrome Web Store) is entirely
 different from all of the projects above. It is not open-source at this time.
-This repository contains only an initial version.
+This repository is based on the initial open-source release and adds a native
+Firefox port.
 
 ## Contact Us
 
-Feel free to reach out to us:
+Upstream author contact:
 
 - **Email:** [hijamweb@gmail.com](mailto:hijamweb@gmail.com)
 - **Facebook:** [Abdullah](https://facebook.com/abdullah.holy)
 - **LinkedIn:** [Hijam Ibna Omar](https://www.linkedin.com/in/hijamibnaomar/)
 - **Phone (Bkash/Nagad/Whatsapp):** 01823170383
 - **Feedback Form:** [Feedback Form](https://forms.gle/uKoWWYATQvLBHhkN9)
+- **Firefox port issues:** open an issue on this repository.
 
 Thank you for using Porda AI, and may Allah bless you with protection and guidance in the digital realm.

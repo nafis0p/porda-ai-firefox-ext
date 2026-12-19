@@ -2,10 +2,10 @@
  * Validates the detection model against the repo's OWN runtime, no browser
  * needed:
  *
- *     node firefox/model.test.mjs [path/to/modelsub]
+ *     node tools/model.test.mjs [path/to/modelsub]
  *
  * Defaults to <repo>/assets/porda_model/modelsub. Imports the repo's bundled
- * tf.fesm.js, loads model2.json exactly like modules/offscreen/porda_detector.js
+ * tf.fesm.js, loads model2.json exactly like modules/detection/porda_detector.js
  * does (tf.loadGraphModel + tf.ones warm-up), then runs an image-shaped input
  * through the same decode path (transpose + first-2-class score slice) and
  * checks shapes / value sanity.
@@ -22,7 +22,7 @@ const dir = process.argv[2] ?? join(repoRoot, "assets", "porda_model", "modelsub
 
 if (!existsSync(join(dir, "model2.json"))) {
   console.error(`no model2.json in ${dir}`);
-  console.error("see assets/porda_model/README.md (or firefox/README.md for the store-model conversion).");
+  console.error("see assets/porda_model/README.md (or run `npm run fetch-model`).");
   process.exit(2);
 }
 
@@ -47,7 +47,7 @@ import { createRequire } from "node:module";
 globalThis.require ??= createRequire(import.meta.url);
 
 const tf = await import(
-  `file://${join(repoRoot, "modules", "offscreen", "tfjs", "tf.fesm.js")}`
+  `file://${join(repoRoot, "modules", "detection", "tfjs", "tf.fesm.js")}`
 );
 
 await tf.setBackend("cpu");

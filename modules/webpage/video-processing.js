@@ -263,7 +263,7 @@ export const readyVideoElementForProcessing = async (node, isfb) => {
 };
 
 // Task-id based video frame detection (same idea as images):
-// each frame gets a taskId, the offscreen document answers later with a
+// each frame gets a taskId, the background page answers later with a
 // separate "videoFrameDetectionResult" message carrying that taskId.
 const VIDEO_TASK_TIMEOUT_MS = 5000;
 const pendingVideoTasks = new Map(); // taskId -> { video, frameUrl, timeoutId }
@@ -283,7 +283,7 @@ const sendFrameBackground = (frameurl, video) => {
     const taskId = crypto.randomUUID();
     video.dataset.PordaVideoTaskId = taskId; // last frame task sent for this video
 
-    // Safety net: if no result ever comes back (offscreen reloaded, message lost),
+    // Safety net: if no result ever comes back (background restarted, message lost),
     // release the slot so detection keeps running.
     const timeoutId = setTimeout(
         () => finishVideoTask(taskId),
@@ -291,26 +291,28 @@ const sendFrameBackground = (frameurl, video) => {
     );
     pendingVideoTasks.set(taskId, { video, frameUrl: frameurl, timeoutId });
 
-    chrome.runtime.sendMessage(
-        { type: "detectVideoFrame", frame: frameurl, taskid: taskId },
-        () => {
+    browser.runtime
+        .sendMessage({
+            type: "detectVideoFrame",
+            frame: frameurl,
+            taskid: taskId,
+        })
+        .catch(() => {
             // Only an acknowledgement; the result arrives via onMessage.
-            if (chrome.runtime.lastError) {
-                finishVideoTask(taskId);
-            }
-        }
-    );
+            finishVideoTask(taskId);
+        });
 };
 
-chrome.runtime.onMessage.addListener((message) => {
+browser.runtime.onMessage.addListener((message) => {
     if (message?.type !== "videoFrameDetectionResult") return;
 
-    // chrome.tabs.sendMessage may reach every frame of the tab;
+    // browser.tabs.sendMessage may reach every frame of the tab;
     // only the frame that owns this taskId handles it.
     const task = finishVideoTask(message.taskId);
-    if (!task) return;
-
-    putCoverOnVideoAsResult(message.result, task.video);
+    if (task) {
+        putCoverOnVideoAsResult(message.result, task.video);
+    }
+    return Promise.resolve({ received: true });
 });
 
 const detectionCycle = async (video, width, height) => {
@@ -327,14 +329,13 @@ const detectionCycle = async (video, width, height) => {
         delayFrameMs = 2000;
         video_canva?.clearRect(0, 0, video.clientWidth, video.clientHeight); // clean canvas
         isProcessingFrame = false;
-        chrome.runtime
+        browser.runtime
             .sendMessage({ type: "getSettings" })
             .then((response) => {
-                // console.log(response);
-                pordaSettings = response;
+                if (response) pordaSettings = response;
             })
             .catch((error) => {
-                console.error("Error sending message to offscreen", error);
+                console.error("Error getting settings from background:", error);
             });
     } else {
         delayFrameMs = DEFAULT_DELAY_MS;

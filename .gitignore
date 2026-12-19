@@ -2,6 +2,7 @@ dist
 pordaai.zip
 node_modules
 worktree
+.convert-cache
 scripts
 zipped
 

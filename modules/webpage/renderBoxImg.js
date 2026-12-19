@@ -580,19 +580,15 @@ export const colorObjectImg2 = (
     img.src = nodeSrc;
 };
 
-const sendImgBackground = (img) => {
-    return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage(
-            { type: "makeImgUrl", image: img },
-            (response) => {
-                if (chrome.runtime.lastError) {
-                    reject(chrome.runtime.lastError);
-                } else {
-                    resolve(response);
-                }
-            }
-        );
-    });
+const sendImgBackground = async (img) => {
+    try {
+        return await browser.runtime.sendMessage({
+            type: "makeImgUrl",
+            image: img,
+        });
+    } catch (error) {
+        return "error";
+    }
 };
 
 const loadImageWithoutCORS = (imgSrc) => {

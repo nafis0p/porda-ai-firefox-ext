@@ -1,341 +1,276 @@
+import {
+	setupDetection,
+	updateDetectionSettings,
+	getDetectionSettings,
+	detectTheImage,
+	checkCacheImg,
+	handleVideoFrame,
+} from "../modules/detection/detection-manager.js";
 
-let creating; 
-let offscreenDocumentCreated = false;
+function getDefaultSettings() {
+	const defaultSettings = {
+		pordaAppStatus: true,
+		isDetectMale: false,
+		isDetectFemale: true,
+		isDetectAds: false,
+		isDetectImage: true,
+		isDetectVideo: true,
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === "sendToTab") {
-        // Forward the message to the specified tab
-        // frameId (optional) targets only the frame that sent the request
-        const options = Number.isInteger(message.frameId) ? { frameId: message.frameId } : {};
-        chrome.tabs.sendMessage(message.tabId, message.message, options)
-            .then(() => {
-                sendResponse({ success: true });
-            })
-            .catch((error) => {
-                console.error("Error sending message to tab:", error);
-                sendResponse({ success: false, error: error.message });
-            });
-        return true; // Keep message channel open for async response
-    }
-    
-    // Handle other message types...
-});
+		isObjectCoverBlur: true,
+		isObjectCoverColor: false,
+		colorPickerValue: "#B4B4B4",
+		isRoundBox: true,
+		isBgImgColor: false,
+		isFullImgBlur: false,
+		accuracyScore: "40",
+		accuracyScoreNumber: 40,
 
+		isObjectCoverBlurVideo: true,
+		isObjectCoverColorVideo: false,
+		isObjectCoverBgVideo: false,
+		colorPickerValueVideo: "#B4B4B4",
+		isRoundBoxVideo: true,
+		accuracyScoreVideo: "55",
+		accuracyScoreNumberVideo: 55,
 
-async function setupOffscreenDocument(path) {
-  try {
-    const offscreenUrl = chrome.runtime.getURL(path);
-    // Check if getContexts is available (Chrome 116+)
-    if ('getContexts' in chrome.runtime) {
-      const existingContexts = await chrome.runtime.getContexts({
-        contextTypes: ['OFFSCREEN_DOCUMENT'],
-        documentUrls: [offscreenUrl]
-      });
+		isInitiallyImgBlur: true,
+		isBlockAllImage: false,
 
-      if (existingContexts.length > 0) {
-        console.log("Offscreen document exists");
-        return;
-      }
-    } else {
-      // Fallback for Chrome versions before 116
-      const matchedClients = await clients.matchAll();
-      const existingDocument = matchedClients.some(client => client.url === offscreenUrl);
-
-      if (existingDocument) {
-        console.log("Offscreen document exists (fallback)");
-        return;
-      }
-    }
-
-    if (creating) {
-      await creating;
-    } else {
-      creating = chrome.offscreen.createDocument({
-        url: path,
-        reasons: ['DOM_PARSER'],
-        justification: 'required for background processing',
-      });
-      await creating;
-      creating = null;
-    }
-  } catch (error) {
-    if (!error.message.startsWith('Only a single offscreen'))
-      throw error;
-  }
+		targetClasses: [1],
+		whitelist: [],
+	};
+	return defaultSettings;
 }
 
-
-async function createOffscreenDoc() {
-  if (!offscreenDocumentCreated) {
-    await setupOffscreenDocument('../src/offscreen.html');
-  }
+async function fetchPordaStoredSettings() {
+	const result = await browser.storage.sync.get(["pordaSettings"]);
+	return result.pordaSettings || getDefaultSettings();
 }
 
-createOffscreenDoc();
-
-
-function fetchPordaStoredSettings() {
-  return new Promise((resolve, reject) => {
-    chrome.storage.sync.get(['pordaSettings'], (result) => {
-      let pordaSettings = result.pordaSettings || {};
-
-      resolve(pordaSettings);
-
-    });
-  });
+async function getCurrentTab() {
+	const tabs = await browser.tabs.query({
+		active: true,
+		currentWindow: true,
+	});
+	return tabs[0] ?? null;
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.type === 'getStoredSettings') {
-    (async () => {
-      try {
-        const settings = await fetchPordaStoredSettings();
-        sendResponse({ settings });
-      } catch (error) {
-        sendResponse({ error: error.message });
-      }
-    })();
-    return true;  // Will respond asynchronously
-  }
+// The detector runs directly in the Firefox background event page, which has
+// a DOM (Image, canvas, WebGL, IndexedDB).
+const detectionReady = (async () => {
+	const settings = await fetchPordaStoredSettings();
+	await setupDetection(settings);
+})().catch((error) => {
+	console.error("PordaAI: detection setup failed", error);
 });
 
+// ---------------------------------------------------------------------------
+// Image helpers for the content script's CORS fallback ("makeImgUrl")
+// ---------------------------------------------------------------------------
 
-let currentTab = null;
+const resizeForContentScript = (width, height) => {
+	let imgWidth = width;
+	let imgHeight = height;
+	const maxWidth = 1100;
+	const maxHeight = 800;
 
-// Update currentTab when the user switches tabs
-chrome.tabs.onActivated.addListener((activeInfo) => {
-  chrome.tabs.get(activeInfo.tabId, (tab) => {
-    currentTab = tab;
-  });
-});
+	if (imgWidth > maxWidth || imgHeight > maxHeight) {
+		const aspectRatio = imgWidth / imgHeight;
+		if (imgWidth > imgHeight) {
+			imgWidth = maxWidth;
+			imgHeight = imgWidth / aspectRatio;
+		} else {
+			imgHeight = maxHeight;
+			imgWidth = imgHeight * aspectRatio;
+		}
+	}
 
-// Update currentTab when the user switches windows
-chrome.windows.onFocusChanged.addListener((windowId) => {
-  if (windowId !== chrome.windows.WINDOW_ID_NONE) {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      currentTab = tabs[0];
-    });
-  }
-});
+	return { imgWidth, imgHeight };
+};
 
-// Handle tab creation
-chrome.tabs.onCreated.addListener((tab) => {
-  if (currentTab && currentTab.id === tab.id) {
-    currentTab = tab;
-  }
-});
+const loadImageForContentScript = async (imgSrc) => {
+	const img = new Image();
 
+	return await new Promise((resolve, reject) => {
+		img.onload = () => {
+			try {
+				const { imgWidth, imgHeight } = resizeForContentScript(
+					img.width,
+					img.height
+				);
 
-let lastQueryTime = 0;
-const THROTTLE_INTERVAL = 300; // 500 ms = 2 queries per second
+				const canvas = document.createElement("canvas");
+				const ctx = canvas.getContext("2d");
+				canvas.width = imgWidth;
+				canvas.height = imgHeight;
+				ctx.drawImage(img, 0, 0, imgWidth, imgHeight);
 
-// Function to throttle tab querying
-function throttleQuery(callback) {
-  const now = Date.now();
-  if (now - lastQueryTime >= THROTTLE_INTERVAL) {
-    lastQueryTime = now;
-    callback();
-  }
+				const resizedImg = new Image();
+				resizedImg.src = canvas.toDataURL("image/jpeg", 0.6);
+				resolve(resizedImg);
+				img.src = "";
+			} catch (error) {
+				reject(error);
+			}
+		};
+		img.onerror = (error) => reject(error);
+
+		try {
+			img.src = imgSrc;
+		} catch (error) {
+			reject(error);
+		}
+	});
+};
+
+const makeImgUrl = async (imageSrc) => {
+	try {
+		const resizedImg = await loadImageForContentScript(imageSrc);
+		return resizedImg.src;
+	} catch (error) {
+		return "error";
+	}
+};
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+const broadcastSettings = (settings) => {
+	browser.tabs
+		.query({})
+		.then((tabs) =>
+			Promise.all(
+				tabs.map((tab) =>
+					Number.isInteger(tab.id)
+						? browser.tabs
+								.sendMessage(tab.id, {
+									type: "updateSettings",
+									updatedSettings: settings,
+								})
+								.catch(() => {})
+						: undefined
+				)
+			)
+		)
+		.catch((error) => {
+			console.error("PordaAI: could not broadcast settings:", error);
+		});
+};
+
+async function handleMessage(message, sender) {
+	if (!message || typeof message !== "object") return;
+
+	switch (message.type) {
+		case "getStoredSettings": {
+			const settings = await fetchPordaStoredSettings();
+			return { settings };
+		}
+
+		case "getSenderTab": {
+			if (!sender.tab) return undefined;
+			return { tabId: sender.tab.id, url: sender.tab.url };
+		}
+
+		case "getCurrentTab": {
+			return await getCurrentTab();
+		}
+
+		case "getSettings": {
+			await detectionReady;
+			return getDetectionSettings();
+		}
+
+		case "updateSettings": {
+			await detectionReady;
+			const settings = { ...(message.updatedSettings || {}) };
+			delete settings.whitelist;
+			updateDetectionSettings(settings);
+			broadcastSettings(settings);
+			return { status: "Settings updated" };
+		}
+
+		case "detectImg": {
+			await detectionReady;
+			detectTheImage(message, sender);
+			return { status: "Image detection started" };
+		}
+
+		case "checkCacheImg": {
+			await detectionReady;
+			return await checkCacheImg(message.image);
+		}
+
+		case "detectVideoFrame": {
+			await detectionReady;
+			handleVideoFrame(message, sender);
+			return { status: "Video frame detection started" };
+		}
+
+		case "makeImgUrl": {
+			return await makeImgUrl(message.image);
+		}
+
+		default:
+			return;
+	}
 }
 
-// Update currentTab when the URL of the tab changes
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    currentTab = tabs[0];
-    //console.log("tab updated")
-  });
-  // throttleQuery(() => {
-  //   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  //     currentTab = tabs[0];
-  //     //console.log("tab updated")
-  //   });
-  // });
+browser.runtime.onMessage.addListener((message, sender) => {
+	return handleMessage(message, sender);
 });
 
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.type === 'getCurrentTab') {
-    if (!currentTab) {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const currTab = tabs[0];
-        if (currTab?.tab) {
-          currentTab = currTab;
+browser.runtime.onInstalled.addListener(async (details) => {
+	if (details.reason === "install") {
+		browser.tabs
+			.create({ url: "https://forms.gle/yQk4yesWcuv65Ruw7" })
+			.catch((error) => {
+				console.error("PordaAI: could not open install page:", error);
+			});
+	}
 
-        }
-      });
-
-    }
-
-    sendResponse(currentTab);
-
-    return true;  // Will respond asynchronously
-  }
+	try {
+		const result = await browser.storage.sync.get(["pordaSettings"]);
+		if (!result.pordaSettings) {
+			await browser.storage.sync.set({
+				pordaSettings: getDefaultSettings(),
+			});
+		}
+	} catch (error) {
+		console.error("PordaAI: could not initialise settings:", error);
+	}
 });
 
+browser.runtime.onUpdateAvailable.addListener((details) => {
+	const currentVersion = browser.runtime.getManifest().version;
+	const [currentMajor, currentMinor, currentPatch] = currentVersion
+		.split(".")
+		.map(Number);
+	const [updateMajor, updateMinor, updatePatch] = details.version
+		.split(".")
+		.map(Number);
 
-// function getCurrentTab(callback) {
-//   chrome.tabs.query({ active: true, currentWindow: true }, function(activeTabs) {
-//       callback(activeTabs[0]);
-//   });
-// }
+	if (
+		updateMajor > currentMajor ||
+		updateMinor > currentMinor ||
+		updatePatch - currentPatch >= 2
+	) {
+		console.log(`Significant update available: Version ${details.version}`);
+		browser.tabs.create({ url: "https://forms.gle/LnrFyZD1rDDMegX2A" });
+	} else {
+		console.log(`Minor update available: Version ${details.version}`);
+	}
 
-// function updateCurrentTab() {
-//   if (!currentTab?.url)
-//   {
-//   getCurrentTab((tabInfo) => {
-//       currentTab = tabInfo;
-//   });
-// }
-// }
-// setInterval(updateCurrentTab, 500);
-
-
-// Function to get the current active tab and all open tabs
-function getTabInfo(callback) {
-  chrome.tabs.query({ active: true, currentWindow: true }, function (activeTabs) {
-    const currentTab = activeTabs[0];
-    chrome.tabs.query({}, function (allTabs) {
-      callback({ currentTab, allTabs });
-    });
-  });
-}
-
-// Listen for messages
-
-// Listen for messages
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.type === 'getTabInfo') {
-    getTabInfo((tabInfo) => {
-      sendResponse(tabInfo);
-    });
-    return true;  // Will respond asynchronously
-  }
+	// Reload the extension to apply the update
+	browser.runtime.reload();
 });
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.type === 'getSenderTab') {
-    if (sender.tab) {
-      sendResponse({
-        tabId: sender.tab.id,
-        url: sender.tab.url
-      });
-    }
-  }
-});
-
-
-// // Function to get the current active tab
-// function getCurrentTab(callback) {
-//     chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-//       callback(tabs[0]);
-//     });
-//   }
-
-//   // Function to get the number of open tabs
-//   function getNumberOfTabs(callback) {
-//     chrome.tabs.query({}, function(tabs) {
-//       callback(tabs.length);
-//     });
-//   }
-
-//   // Listen for a message from the popup to get the current tab and number of tabs
-//   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-//     if (request.type === 'getTabInfo') {
-//       getCurrentTab((currentTab) => {
-//         getNumberOfTabs((numTabs) => {
-//           sendResponse({ currentTab, numTabs });
-//         });
-//       });
-//       return true;  // Will respond asynchronously
-//     }
-//   });
-
-
-
-
-export function getDefaultSettings() {
-  const defaultSettings = {
-    pordaAppStatus: true,
-    isDetectMale: false,
-    isDetectFemale: true,
-    isDetectAds: false,
-    isDetectImage: true,
-    isDetectVideo: true,
-
-    isObjectCoverBlur: true,
-    isObjectCoverColor: false,
-    colorPickerValue: '#B4B4B4',
-    isRoundBox: true,
-    isBgImgColor: false,
-    isFullImgBlur: false,
-    accuracyScore: "40",
-    accuracyScoreNumber: 40,
-
-    isObjectCoverBlurVideo: true,
-    isObjectCoverColorVideo: false,
-    isObjectCoverBgVideo: false,
-    colorPickerValueVideo: '#B4B4B4',
-    isRoundBoxVideo: true,
-    accuracyScoreVideo: "55",
-    accuracyScoreNumberVideo: 55,
-
-    isInitiallyImgBlur: true,
-    isBlockAllImage:false,
-
-
-
-
-    targetClasses: [1],
-    whitelist: []
-
-  }
-  return defaultSettings;
-
-}
-
-chrome.runtime.onInstalled.addListener((details) => {
-  if (details.reason === "install") {
-    chrome.tabs.create({ url: "https://forms.gle/yQk4yesWcuv65Ruw7" }); // URL for first-time installation
-  }
-
-  chrome.storage.sync.get(['pordaSettings'], (result) => {
-    let pordaSettings = result.pordaSettings;
-
-    // If no settings are found, use default settings
-    if (!pordaSettings) {
-      pordaSettings = getDefaultSettings();
-      // Store default settings if they were not already set
-      chrome.storage.sync.set({ pordaSettings: pordaSettings }, () => {
-        console.log('Default project settings saved');
-      });
-    } else {
-      console.log('Stored project settings loaded');
-    }
-  });
-});
-
-
-chrome.runtime.onUpdateAvailable.addListener((details) => {
-  const currentVersion = chrome.runtime.getManifest().version;
-  const [currentMajor, currentMinor, currentPatch] = currentVersion.split('.').map(Number);
-  const [updateMajor, updateMinor, updatePatch] = details.version.split('.').map(Number);
-
-  if (updateMajor > currentMajor || updateMinor > currentMinor || updatePatch - currentPatch >= 2) {
-    console.log(`Significant update available: Version ${details.version}`);
-    // Open the update form URL in a new tab
-    chrome.tabs.create({ url: "https://forms.gle/LnrFyZD1rDDMegX2A" });
-  } else {
-    console.log(`Minor update available: Version ${details.version}`);
-  }
-
-  // Reload the extension to apply the update
-  chrome.runtime.reload();
-});
-
-
-// Set the URL to be opened on uninstallation
-chrome.runtime.setUninstallURL("https://forms.gle/FsTbNJhFDguk513Q9", () => {
-  if (chrome.runtime.lastError) {
-    console.error(`Error setting uninstall URL: ${chrome.runtime.lastError}`);
-  }
-});
+browser.runtime
+	.setUninstallURL("https://forms.gle/FsTbNJhFDguk513Q9")
+	.catch((error) => {
+		console.error("PordaAI: error setting uninstall URL:", error);
+	});

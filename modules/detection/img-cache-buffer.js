@@ -1,4 +1,4 @@
-import { detectOnImg, detectOnImg2 } from "./handleDetection.js";
+import { detectOnImg } from "./detection-manager.js";
 
 export default class ImgCacheBuffer {
     constructor(pordaSettings) {
@@ -164,46 +164,34 @@ export default class ImgCacheBuffer {
     //     return false;
     // }
 
-    getTabInfo() {
-        return new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage({ type: "getTabInfo" }, (response) => {
-                if (chrome.runtime.lastError) {
-                    return reject(chrome.runtime.lastError);
-                }
-                resolve(response);
-            });
+    async getCurrentTab() {
+        const [tab] = await browser.tabs.query({
+            active: true,
+            currentWindow: true,
         });
-    }
-    // Function to get the current tab with Promises
-    getCurrentTab() {
-        return new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage(
-                { type: "getCurrentTab" },
-                (response) => {
-                    resolve(response);
-                }
-            );
-        });
+        return tab ?? null;
     }
 
-  
-
-        async sendMessageToTabWebpage(img, sender, result) {
-        const taskId = img.taskid;
+    async sendMessageToTabWebpage(img, sender, result) {
         const tabId = sender.tab?.id;
-        // console.log("offscreen send msg,",taskId,result,tabId)
-       
-            chrome.runtime.sendMessage({
-            action: "sendToTab",
-            tabId,
-            message: {
-                type: "imgDetectionResult",
-                taskId,
-                result,
-            }
-            });
-        
+        if (!Number.isInteger(tabId)) return;
+        const options = Number.isInteger(sender.frameId)
+            ? { frameId: sender.frameId }
+            : {};
+        try {
+            await browser.tabs.sendMessage(
+                tabId,
+                {
+                    type: "imgDetectionResult",
+                    taskId: img.taskid,
+                    result,
+                },
+                options
+            );
+        } catch (error) {
+            // The tab may have been closed or navigated away while detecting.
         }
+    }
 
 
     async checkCache(originalImg, sender) {

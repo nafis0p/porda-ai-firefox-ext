@@ -3,7 +3,7 @@
  * Rebuilds the detection model for this repository from the published Chrome
  * Web Store package, then validates it against the repo's own TensorFlow.js.
  *
- *     node firefox/convert-store-model.mjs
+ *     node tools/convert-store-model.mjs   (or: npm run fetch-model)
  *
  * Why this exists: the trained model is not in the repository, and the model
  * shipped inside the published extension is a *different* model - an ONNX
@@ -20,7 +20,7 @@
  *    on this model ("input.shape.rank must be at least 5"), hence the legacy
  *    backend below.
  *
- * Requirements: python3 + pip (deps are installed into dist/convert-cache,
+ * Requirements: python3 + pip (deps are installed into .convert-cache,
  * ~2.5 GB, and are NOT committed). Needs network access to the Web Store and
  * PyPI on first run.
  *
@@ -33,7 +33,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const cache = join(root, "dist", "convert-cache"); // dist/ is gitignored
+const cache = join(root, ".convert-cache"); // gitignored
 const deps = join(cache, "pylibs");
 const crxPath = join(cache, "porda.crx");
 const onnxPath = join(cache, "porda.onnx");
@@ -162,4 +162,4 @@ console.log(`\nInstalled model into ${outDir}`);
 // ---------------------------------------------------------------------------
 // 6. Validate against the repo's own TensorFlow.js
 // ---------------------------------------------------------------------------
-run(process.execPath, [join(root, "firefox", "model.test.mjs")]);
+run(process.execPath, [join(root, "tools", "model.test.mjs")]);

@@ -4,24 +4,23 @@ import {
     bgColorObjectImg,
 } from "./renderBoxImg.js";
 let pordaSettings = [];
-const getSenderTabInfo = () => {
-    return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage({ type: "getSenderTab" }, (response) => {
-            if (chrome.runtime.lastError) {
-                return reject(chrome.runtime.lastError);
-            }
-            resolve(response);
-        });
-    });
+const getSenderTabInfo = async () => {
+    const response = await browser.runtime.sendMessage({ type: "getSenderTab" });
+    if (!response) {
+        throw new Error("Sender tab not available");
+    }
+    return response;
 };
 export const updateSettingsImgProcessing = (settings) => {
     pordaSettings = settings;
     //console.log("setting updated in Nodeprocessing")
 };
 const sendImgBackground = (img) => {
-    chrome.runtime.sendMessage(
-        { type: "detectImg", image: img },
-    )
+    browser.runtime
+        .sendMessage({ type: "detectImg", image: img })
+        .catch((error) => {
+            console.error("PordaAI: could not send image for detection:", error);
+        });
 };
 
 
@@ -154,23 +153,17 @@ export const sendImgForDetection = async (
 
 
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  
-    if (message.type === "imgDetectionResult") {
-        
-        // Use setTimeout to avoid blocking and handle async operations properly
-        setTimeout(() => {
-            putCover(message)
-        }, 0);
-        
-        // FIXED: Always send a response for async operations
-        sendResponse({ received: true });
-        return true; // Keep message channel open
+browser.runtime.onMessage.addListener((message) => {
+    if (message?.type !== "imgDetectionResult") {
+        return;
     }
-    
-    // FIXED: Send response for unhandled message types
-    sendResponse({ error: "Unknown message type" });
-    return false;
+
+    // Use setTimeout to avoid blocking and handle async operations properly
+    setTimeout(() => {
+        putCover(message);
+    }, 0);
+
+    return Promise.resolve({ received: true });
 });
 
 const putCover = async (response) => {
