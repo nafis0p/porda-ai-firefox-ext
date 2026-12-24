@@ -84,8 +84,7 @@ export const observeElement = (node) => {
         // Attempt to get the dimensions from the style attribute
 
         if (settignsnode.isBlockAllImage) {
-            //if (img.height < 30 || img.width < 30) return; //some times image width height is more but as image didnt load so it shows that width height less
-            img.classlist.add("porda-block-all-img")
+            node.classList.add("porda-block-all-img");
             return;
         }
 
@@ -119,8 +118,7 @@ export const observeElement = (node) => {
 
 export const observeImgNode = async (img) => {
     if (settignsnode.isBlockAllImage) {
-        
-        img.classlist.add("porda-block-all-img")
+        img.classList.add("porda-block-all-img");
         return;
     }
 
@@ -131,7 +129,13 @@ export const observeImgNode = async (img) => {
     // img.classList.add("porda-checked");
     //img.dataset.PordaCondition = "ImgCheckedByPordaAi"
 
-    let imgSrc = img.hasAttribute("src") ? img.src : img.getAttribute("srcset");
+    let imgSrc = img.currentSrc || (img.hasAttribute("src") ? img.src : null);
+    if (!imgSrc) {
+        const srcset = img.getAttribute("srcset");
+        if (srcset) {
+            imgSrc = srcset.split(",")[0].trim().split(/\s+/)[0];
+        }
+    }
     if (!imgSrc) {
         // Check for xlink:href (for older SVGs)
         imgSrc = img.getAttributeNS("http://www.w3.org/1999/xlink", "href");
@@ -178,17 +182,21 @@ export const observeVideoNode = (videoNode) => {
     // if (videoNode.clientWidth < 150) return;
     // if (videoNode.clientWidth < 300 && videoNode.clientHeight < 200) return;
 
-    const checkVid = !videoNode.dataset.PordaCondition &&
-        (videoNode.src?.length > 0 ||
-            videoNode.getElementsByTagName("source")?.length > 0)
-    //console.log(checkVid,videoNode,videoNode.src?.length,videoNode.getElementsByTagName("source")?.length);
+    if (
+        !settignsnode.pordaAppStatus ||
+        !settignsnode.isDetectVideo ||
+        !(settignsnode.isDetectMale || settignsnode.isDetectFemale)
+    ) {
+        videoNode.dataset.PordaCondition = "VideoDetectionOff";
+        return;
+    }
+
     if (
         !videoNode.dataset.PordaCondition &&
         (videoNode.src?.length > 0 ||
             videoNode.getElementsByTagName("source")?.length > 0)
     ) {
         readyVideoElementForProcessing(videoNode, isSiteFacebook);
-        // //console.log("video node")
         videoNode.dataset.PordaCondition = "Checked";
     }
 };

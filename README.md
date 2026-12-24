@@ -70,9 +70,11 @@ By the grace of Allah 💚, we have developed the world’s first advanced AI so
 ## Requirements
 
 - **Firefox 142 or newer** (desktop or Firefox for Android).
-  `browser_specific_settings.gecko.strict_min_version` is `142.0` because
-  Firefox's required `data_collection_permissions` manifest key needs 140+
-  (142+ on Android).
+  `browser_specific_settings.gecko.strict_min_version` and
+  `browser_specific_settings.gecko_android.strict_min_version` are `142.0`
+  because Firefox's required `data_collection_permissions` manifest key needs
+  140+ (142+ on Android). The `gecko_android` key is also what makes AMO flag
+  the add-on as Android-compatible and show **Add to Firefox** on Android.
 - **Node.js 18+** for building from source.
 
 ## Install
@@ -161,7 +163,9 @@ npm run test:model  # validate the model in Node
 
 ### Permissions and privacy
 
-- `storage` — save user settings and the site whitelist.
+- `storage` — save user settings and the site whitelist (settings use
+  `storage.sync`, which stays local to the device on Firefox for Android;
+  detection caching uses `storage.local`).
 - `host_permissions: <all_urls>` — content script runs on pages and the
   background loads media for local detection.
 - All processing is local. The extension sends no data to any server. The only
@@ -203,8 +207,12 @@ npm run test:model  # validate the model in Node
    - `'wasm-unsafe-eval'` in the CSP is required by TensorFlow.js's WASM
      backend.
    - No data is collected (`data_collection_permissions` = `none`).
-6. **Updates**: bump `version` in `manifest.json` (every upload needs a new
-   version), rebuild, and upload again under the same add-on. The
+6. **Updates and Android compatibility**: bump `version` in `manifest.json`
+   (every upload needs a new version), rebuild, and upload again under the same
+   add-on. AMO reads Android compatibility from
+   `browser_specific_settings.gecko_android` in the **uploaded XPI**, so a
+   version published without that key will not show "Add to Firefox" for
+   Android — upload a new version with the key to enable it. The
    `browser_specific_settings.gecko.id` (`pordaai@pordaai.com`) must never
    change after the first upload.
 7. **Signing from the command line** (optional; needs API keys from
@@ -236,6 +244,12 @@ author's permission (or from the author's account) where required.
 - The initial open-source codebase (and this Firefox port) is older than the
   closed-source Chrome Web Store version; detection classes and behaviour may
   differ from that version.
+- On Firefox for Android, `browser.storage.sync` does not sync across devices
+  (settings stay local to the phone). Video detection is automatically disabled
+  on Firefox for Android older than 164 because Mozilla bug 1526207 breaks
+  `drawImage(video)` (black/empty frames) in those releases; on Android 15 the
+  detector uses the CPU backend for correctness (Mozilla bug 1980347), which is
+  slower than WebGL.
 - A third-party browser that supports Firefox extensions is needed on older
   Android versions; Firefox for Android 142+ is supported directly.
 

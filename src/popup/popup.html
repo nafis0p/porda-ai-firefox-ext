@@ -2,6 +2,8 @@
 <html>
 
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Porda AI</title>
     <link rel="stylesheet" href="popup.css">
 </head>
@@ -129,7 +131,7 @@
             </div>
             <hr class="checkbox-right-toggle hr-style">
             <div class="checkbox-right-toggle">
-                <label for="initially-img-blur">
+                <label for="block-all-image">
                     Block All Images</label>
                 <label class="switch-small">  
                     <input type="checkbox" id="block-all-image">
@@ -224,6 +226,9 @@
                        
                         
                     </div>
+                    <p id="android-video-note" style="display:none; font-size:11px; color:#a33; margin:6px 0 0;">
+                        Video detection needs Firefox for Android 164+ (Mozilla bug 1526207).
+                    </p>
                     
                 </div>
 
@@ -242,7 +247,7 @@
                 For image:</label>
             <div class="slider-container">
 
-                <input type="range" id="accuracy-slider" min="0" max="80" min="10" step="5" value="50" />
+                <input type="range" id="accuracy-slider" min="10" max="80" step="5" value="50" />
                 <span id="accuracy-value">50</span>%
             </div>
 
@@ -250,7 +255,7 @@
                 For Video:</label>
             <div class="slider-container">
 
-                <input type="range" id="accuracy-slider-video" min="0" max="80" min="10" step="5" value="50" />
+                <input type="range" id="accuracy-slider-video" min="10" max="80" step="5" value="50" />
                 <span id="accuracy-value-video">50</span>%
             </div>
 

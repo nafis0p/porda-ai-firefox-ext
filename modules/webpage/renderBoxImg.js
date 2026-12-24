@@ -17,7 +17,22 @@ const canvToBlob = (canvas, quality) => {
     });
 };
 
-let img_canvas = new OffscreenCanvas(1, 1);
+const createImgCanvas = (width, height) => {
+    if (typeof OffscreenCanvas === "function") {
+        try {
+            const c = new OffscreenCanvas(width, height);
+            if (c.getContext("2d", { alpha: false, willReadFrequently: true })) {
+                return c;
+            }
+        } catch (_) {}
+    }
+    const c = document.createElement("canvas");
+    c.width = width;
+    c.height = height;
+    return c;
+};
+
+let img_canvas = createImgCanvas(1, 1);
 
 let img_ctx = img_canvas.getContext("2d", {
     alpha: false,
@@ -25,6 +40,12 @@ let img_ctx = img_canvas.getContext("2d", {
 });
 
 export const replaceImgSrc = (imageNode, newSrc, isBackgroundImg = null) => {
+    if (!newSrc) return;
+    // Mark the generated blob: URL as already processed so the mutation
+    // observer doesn't send it back to the background (which cannot resolve
+    // a page-scoped blob: URL).
+    imageNode.dataset.PordaOriginalSrc = newSrc;
+    imageNode.dataset.pordaDone = "true";
     if (isBackgroundImg) {
         // Replace the background image source
         imageNode.style.backgroundImage = `url("${newSrc}")`;
@@ -542,34 +563,19 @@ export const colorObjectImg2 = (
                 img_ctx.fillRect(x1, y1, width, height);
             }
         }
-        let colorImgSrc;
+        const blobQuality = imgReachedMax ? 0.5 : 0.7;
 
-        // if (imgReachedMax) {
-        //   colorImgSrc = img_canvas.toDataURL('image/jpeg', 0.5);
-        // }
-        // else {
-        //   colorImgSrc = img_canvas.toDataURL('image/jpeg', 0.7);
-        // }
-
-        //console.log(img_canvas.width, img_canvas.height);
-        //console.log(img_ctx.getImageData(0, 0, img_canvas.width, img_canvas.height) );
-
-        canvToBlob(img_canvas, imgQuality)
+        canvToBlob(img_canvas, blobQuality)
             .then((blob) => {
-                //console.log(blob);
                 const colorImgSrc = URL.createObjectURL(blob);
-                //console.log(colorImgSrc); // Use this URL to set the src of an <img> element or for other purposes
+                imageNode.dataset.PordaResult = "going to replaceimgsrc";
+                replaceImgSrc(imageNode, colorImgSrc);
+                img.src = ""; // Ensure the image is unloaded
             })
             .catch((error) => {
                 //console.error("Error converting canvas to Blob:", error);
+                img.src = "";
             });
-
-        imageNode.dataset.PordaResult = "going to replaceimgsrc";
-        replaceImgSrc(imageNode, colorImgSrc);
-
-        // Clean up
-        img.src = ""; // Ensure the image is unloaded
-        //img = null;
 
         return true;
     };

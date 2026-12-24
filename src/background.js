@@ -5,7 +5,54 @@ import {
 	detectTheImage,
 	checkCacheImg,
 	handleVideoFrame,
+	flushDetectionCache,
 } from "../modules/detection/detection-manager.js";
+
+// Firefox for Android < 164 cannot draw <video> frames into a canvas
+// (https://bugzil.la/1526207). Disable video detection there instead of
+// spending CPU/GPU on blank frames.
+const MIN_ANDROID_VIDEO_FIREFOX = 164;
+
+let platformInfoPromise = null;
+
+const getRuntimePlatform = () => {
+	if (!platformInfoPromise) {
+		platformInfoPromise = (async () => {
+			let os = "unknown";
+			let firefoxMajor = null;
+			try {
+				const info = await browser.runtime.getPlatformInfo();
+				os = info.os || os;
+			} catch (_) {}
+			try {
+				if (typeof browser.runtime.getBrowserInfo === "function") {
+					const info = await browser.runtime.getBrowserInfo();
+					firefoxMajor = parseInt(String(info.version).split(".")[0], 10);
+				}
+			} catch (_) {}
+			if (!Number.isFinite(firefoxMajor)) {
+				const match = navigator.userAgent.match(/Firefox\/(\d+)/);
+				firefoxMajor = match ? parseInt(match[1], 10) : null;
+			}
+			return { os, firefoxMajor };
+		})();
+	}
+	return platformInfoPromise;
+};
+
+const isAndroidVideoBroken = async () => {
+	const { os, firefoxMajor } = await getRuntimePlatform();
+	return (
+		os === "android" &&
+		firefoxMajor !== null &&
+		firefoxMajor < MIN_ANDROID_VIDEO_FIREFOX
+	);
+};
+
+const applyPlatformSettings = async (settings) => {
+	if (!(await isAndroidVideoBroken())) return settings;
+	return { ...settings, isDetectVideo: false };
+};
 
 function getDefaultSettings() {
 	const defaultSettings = {
@@ -44,22 +91,39 @@ function getDefaultSettings() {
 
 async function fetchPordaStoredSettings() {
 	const result = await browser.storage.sync.get(["pordaSettings"]);
-	return result.pordaSettings || getDefaultSettings();
+	return applyPlatformSettings(result.pordaSettings || getDefaultSettings());
 }
 
 async function getCurrentTab() {
-	const tabs = await browser.tabs.query({
-		active: true,
-		currentWindow: true,
-	});
-	return tabs[0] ?? null;
+	try {
+		let tabs = await browser.tabs.query({
+			active: true,
+			currentWindow: true,
+		});
+		if (!tabs.length) {
+			tabs = await browser.tabs.query({
+				active: true,
+				lastFocusedWindow: true,
+			});
+		}
+		if (!tabs.length) {
+			// Firefox for Android can return [] when filtering by window from a background context.
+			tabs = await browser.tabs.query({ active: true });
+		}
+		return tabs[0] ?? null;
+	} catch (error) {
+		console.error("PordaAI: could not query current tab:", error);
+		return null;
+	}
 }
 
 // The detector runs directly in the Firefox background event page, which has
-// a DOM (Image, canvas, WebGL, IndexedDB).
+// a DOM (Image, canvas, WebGL, IndexedDB). Setting up detection is cheap;
+// the 9 MB model is loaded lazily on the first detection so event-page
+// wake-ups (e.g. getStoredSettings) don't pay the startup cost.
 const detectionReady = (async () => {
 	const settings = await fetchPordaStoredSettings();
-	await setupDetection(settings);
+	setupDetection(settings);
 })().catch((error) => {
 	console.error("PordaAI: detection setup failed", error);
 });
@@ -88,27 +152,41 @@ const resizeForContentScript = (width, height) => {
 	return { imgWidth, imgHeight };
 };
 
-const loadImageForContentScript = async (imgSrc) => {
-	const img = new Image();
+const drawToDataUrl = (source, width, height) => {
+	const { imgWidth, imgHeight } = resizeForContentScript(width, height);
+	const canvas = document.createElement("canvas");
+	const ctx = canvas.getContext("2d");
+	canvas.width = Math.max(1, Math.round(imgWidth));
+	canvas.height = Math.max(1, Math.round(imgHeight));
+	ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+	return canvas.toDataURL("image/jpeg", 0.6);
+};
 
+const loadImageForContentScript = async (imgSrc) => {
+	if (typeof fetch === "function" && typeof createImageBitmap === "function") {
+		try {
+			const response = await fetch(imgSrc);
+			if (response.ok) {
+				const blob = await response.blob();
+				const bitmap = await createImageBitmap(blob);
+				try {
+					return drawToDataUrl(bitmap, bitmap.width, bitmap.height);
+				} finally {
+					bitmap.close?.();
+				}
+			}
+		} catch (_) {
+			// Fall back to HTMLImageElement loading below.
+		}
+	}
+
+	const img = new Image();
 	return await new Promise((resolve, reject) => {
 		img.onload = () => {
 			try {
-				const { imgWidth, imgHeight } = resizeForContentScript(
-					img.width,
-					img.height
-				);
-
-				const canvas = document.createElement("canvas");
-				const ctx = canvas.getContext("2d");
-				canvas.width = imgWidth;
-				canvas.height = imgHeight;
-				ctx.drawImage(img, 0, 0, imgWidth, imgHeight);
-
-				const resizedImg = new Image();
-				resizedImg.src = canvas.toDataURL("image/jpeg", 0.6);
-				resolve(resizedImg);
+				const dataUrl = drawToDataUrl(img, img.width, img.height);
 				img.src = "";
+				resolve(dataUrl);
 			} catch (error) {
 				reject(error);
 			}
@@ -125,8 +203,7 @@ const loadImageForContentScript = async (imgSrc) => {
 
 const makeImgUrl = async (imageSrc) => {
 	try {
-		const resizedImg = await loadImageForContentScript(imageSrc);
-		return resizedImg.src;
+		return await loadImageForContentScript(imageSrc);
 	} catch (error) {
 		return "error";
 	}
@@ -163,8 +240,12 @@ async function handleMessage(message, sender) {
 
 	switch (message.type) {
 		case "getStoredSettings": {
-			const settings = await fetchPordaStoredSettings();
-			return { settings };
+			const stored = await browser.storage.sync.get(["pordaSettings"]);
+			const settings = stored.pordaSettings || getDefaultSettings();
+			return {
+				settings,
+				videoSupported: !(await isAndroidVideoBroken()),
+			};
 		}
 
 		case "getSenderTab": {
@@ -185,8 +266,9 @@ async function handleMessage(message, sender) {
 			await detectionReady;
 			const settings = { ...(message.updatedSettings || {}) };
 			delete settings.whitelist;
-			updateDetectionSettings(settings);
-			broadcastSettings(settings);
+			const effective = await applyPlatformSettings(settings);
+			updateDetectionSettings(effective);
+			broadcastSettings(effective);
 			return { status: "Settings updated" };
 		}
 
@@ -260,7 +342,9 @@ browser.runtime.onUpdateAvailable.addListener((details) => {
 		updatePatch - currentPatch >= 2
 	) {
 		console.log(`Significant update available: Version ${details.version}`);
-		browser.tabs.create({ url: "https://forms.gle/LnrFyZD1rDDMegX2A" });
+		browser.tabs
+			.create({ url: "https://forms.gle/LnrFyZD1rDDMegX2A" })
+			.catch(() => {});
 	} else {
 		console.log(`Minor update available: Version ${details.version}`);
 	}
@@ -269,8 +353,18 @@ browser.runtime.onUpdateAvailable.addListener((details) => {
 	browser.runtime.reload();
 });
 
-browser.runtime
-	.setUninstallURL("https://forms.gle/FsTbNJhFDguk513Q9")
-	.catch((error) => {
-		console.error("PordaAI: error setting uninstall URL:", error);
+// Best-effort cache flush before the event page unloads (Android may kill the
+// process outright, so cache writes are also debounced to 500 ms).
+if (browser.runtime.onSuspend) {
+	browser.runtime.onSuspend.addListener(() => {
+		flushDetectionCache();
 	});
+}
+
+if (typeof browser.runtime.setUninstallURL === "function") {
+	browser.runtime
+		.setUninstallURL("https://forms.gle/FsTbNJhFDguk513Q9")
+		.catch((error) => {
+			console.error("PordaAI: error setting uninstall URL:", error);
+		});
+}

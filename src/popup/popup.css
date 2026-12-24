@@ -1,7 +1,22 @@
   
-body {
-    width: 300px;
+html, body {
     margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    background: #f4f4f4;
+}
+
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+body {
+    width: 100%;
+    min-width: 300px;
+    max-width: 420px;
+    min-height: 100%;
+    max-height: 580px;
+    margin: 0 auto;
     padding: 10px;
     font-family: 'Arial', sans-serif;
     background: #f4f4f4;
@@ -9,17 +24,39 @@ body {
     border: 2px solid #a7a7a7;
     box-shadow: 0 0 5px rgba(152, 156, 153, 0.886);
     color: #333;
-   
-    height: 550px;
-    overflow-y: scroll;
+    overflow-x: hidden;
+    overflow-y: auto;
 }
+
 .content-wrapper {
-    padding: 10px;
-    
-height: 80%;
-overflow-y: auto;  /* Ensure the content wrapper allows scrolling */
--ms-overflow-style: none;  /* Hide scrollbars in IE and Edge */
-scrollbar-width: none;  /* Hide scrollbars in Firefox */
+    padding: 10px 4px;
+    overflow-y: auto;  /* Ensure the content wrapper allows scrolling */
+    -ms-overflow-style: none;  /* Hide scrollbars in IE and Edge */
+    scrollbar-width: none;  /* Hide scrollbars in Firefox */
+}
+
+@media (max-width: 480px) {
+    body {
+        min-width: 0;
+        max-width: none;
+        max-height: none;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 12px;
+    }
+
+    .content-wrapper {
+        padding: 10px 0 24px;
+    }
+
+    .checkbox label {
+        font-size: 15px;
+    }
+
+    .support-button {
+        min-height: 44px;
+    }
 }
 
 
@@ -89,10 +126,11 @@ input[type="checkbox"]:checked::before {
 content: url('data:image/svg+xml; utf8, <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="white" viewBox="0 0 24 24"><path d="M20.285 2l-11.285 11.567-5.286-5.011-3.714 3.716 9 8.728 15-15.285z"/></svg>');
 color: white;
 font-size: 1em;
-position: block;
-top: 10px;
-left: 10px;
+position: absolute;
+top: 50%;
+left: 50%;
 transform: translate(-50%, -50%);
+line-height: 1;
 }
 
     

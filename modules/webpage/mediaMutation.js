@@ -89,41 +89,33 @@ const checkIfTabIsActive = async () => {
     isRechecking = true;
 
     try {
-        const currentTabId = await getCurrentTabId();
-        //console.log('Current tab ID:', currentTabId);
-        if (!currentTabId?.id) {
+        // On Firefox for Android each tab is its own "window", so asking the
+        // background for the current tab cannot reliably identify this tab.
+        // The visibility state is local and accurate on both desktop and Android.
+        if (document.visibilityState !== "visible") {
             return;
         }
 
-
-        if (scriptsTabid === currentTabId.id) {
-            if (pordaSettings.isDetectAds) {
-                const imagesAndVideosAndIframes =
-                    document.querySelectorAll("iframe");
-                imagesAndVideosAndIframes.forEach((element) => {
-                    observeIframe(element);
-                });
-            }
-
-            const images = document.querySelectorAll(
-                'img[data--porda-condition="request-reobserve"], img:not([data--porda-condition])'
-            );
-            images.forEach((img) => {
-                if (img.dataset.PordaCondition) {
-                    if (img.dataset.PordaCondition === "request-reobserve") {
-                        img.dataset.PordaCondition = "request-reobserving";
-                        //console.log("Got Request Reobserved Img in Query img goes to processing")
-                        observeImgNode(img);
-                    }
-                }
-                if (!img.dataset.PordaCondition) {
-                    observeImgNode(img);
-                }
+        if (pordaSettings.isDetectAds) {
+            const imagesAndVideosAndIframes =
+                document.querySelectorAll("iframe");
+            imagesAndVideosAndIframes.forEach((element) => {
+                observeIframe(element);
             });
-            //console.timeEnd("checkIfTabIsActive");
-        } else {
-            //console.log("Document not in focus");
         }
+
+        const images = document.querySelectorAll(
+            'img[data--porda-condition="request-reobserve"], img:not([data--porda-condition])'
+        );
+        images.forEach((img) => {
+            if (img.dataset.PordaCondition === "request-reobserve") {
+                img.dataset.PordaCondition = "request-reobserving";
+                observeImgNode(img);
+            }
+            if (!img.dataset.PordaCondition) {
+                observeImgNode(img);
+            }
+        });
     } catch (error) {
         // The extension may have been reloaded; content scripts then stop
         // receiving responses and the observer is no longer useful.
@@ -138,7 +130,7 @@ const checkIfTabIsActive = async () => {
 
 const changeQueryInterval = (newInterval) => {
     clearInterval(queryIntervalId);
-    intervalId = setInterval(checkIfTabIsActive, newInterval);
+    queryIntervalId = setInterval(checkIfTabIsActive, newInterval);
     //console.log(`Interval changed to ${newInterval} milliseconds`);
 };
 
@@ -206,14 +198,6 @@ const intervalChecking = async () => {
   visibleImages.forEach((img) => {
     observeImgNode(img);
   });
-};
-
-const getCurrentTabId = async () => {
-    try {
-        return await browser.runtime.sendMessage({ type: "getCurrentTab" });
-    } catch (error) {
-        return null;
-    }
 };
 
 export {

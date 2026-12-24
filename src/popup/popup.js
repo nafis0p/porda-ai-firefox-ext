@@ -39,6 +39,18 @@ document.addEventListener('DOMContentLoaded', () => {
     accuracySliderVideo.addEventListener('input', () => {
         accuracyValueVideo.textContent = accuracySliderVideo.value;
     });
+
+    // Open external links via browser.tabs.create so they work reliably on Firefox for Android.
+    document.addEventListener('click', (event) => {
+        const link = event.target.closest('a[href]');
+        if (!link) return;
+        const url = link.getAttribute('href');
+        if (!url || !/^https?:/i.test(url)) return;
+        event.preventDefault();
+        browser.tabs.create({ url }).catch((error) => {
+            console.error('Error opening link:', error);
+        });
+    });
 });
 
 let loadedSettings;
@@ -132,8 +144,10 @@ async function saveCheckboxStates() {
 
 async function loadCheckboxStates() {
     try {
-        const result = await browser.storage.sync.get(['pordaSettings']);
-        loadedSettings = result.pordaSettings || getDefaultSettings();
+        const response = await browser.runtime.sendMessage({ type: 'getStoredSettings' });
+        loadedSettings = response?.settings || getDefaultSettings();
+        const note = document.getElementById('android-video-note');
+        if (note) note.style.display = response?.videoSupported === false ? 'block' : 'none';
 
         document.getElementById('porda-status').checked = loadedSettings.pordaAppStatus;
         document.getElementById('male').checked = loadedSettings.isDetectMale;
@@ -162,8 +176,14 @@ async function loadCheckboxStates() {
         document.getElementById('block-all-image').checked = loadedSettings.isBlockAllImage;
 
         // Get the current hostname and load whitelist status
-        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-        const currentTab = tabs[0];
+        let tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        if (!tabs.length) {
+            tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+        }
+        if (!tabs.length) {
+            tabs = await browser.tabs.query({ active: true });
+        }
+        const currentTab = tabs[0] ?? null;
         let hostname = "";
         try {
             if (currentTab?.url) hostname = new URL(currentTab.url).hostname;
@@ -172,8 +192,10 @@ async function loadCheckboxStates() {
         }
         document.getElementById('hostname').textContent = hostname;
 
+        const whitelistToggle = document.getElementById('whitelist');
         const whitelist = loadedSettings.whitelist || [];
-        document.getElementById('whitelist').checked = !whitelist.includes(hostname);
+        whitelistToggle.disabled = !hostname;
+        whitelistToggle.checked = hostname ? !whitelist.includes(hostname) : true;
     } catch (error) {
         console.error('Error loading settings:', error);
     }

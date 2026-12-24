@@ -15,17 +15,55 @@ export const updateSettingsImgProcessing = (settings) => {
     pordaSettings = settings;
     //console.log("setting updated in Nodeprocessing")
 };
-const sendImgBackground = (img) => {
+// Background event pages can be killed by Android while an image is queued or
+// being inferred; without a watchdog the image stays blurred forever.
+const IMG_TASK_TIMEOUT_MS = 20000;
+const MAX_IMG_RETRIES = 2;
+const pendingImgTasks = new Map(); // taskId -> { node, imgSrc, timeoutId, retries }
+
+const finishImgTask = (taskId) => {
+    const task = pendingImgTasks.get(taskId);
+    if (!task) return null;
+    clearTimeout(task.timeoutId);
+    pendingImgTasks.delete(taskId);
+    return task;
+};
+
+const sendImgBackground = (imgInfo, node, retries = 0) => {
+    const taskId = imgInfo.taskid;
+    const timeoutId = setTimeout(() => {
+        const task = finishImgTask(taskId);
+        if (!task || task.retries >= MAX_IMG_RETRIES) return;
+        task.node.dataset.UnderProcessing = "false";
+        delete task.node.dataset.PordaTaskId;
+        sendImgForDetection(task.node, task.imgSrc, null, true, task.retries + 1);
+    }, IMG_TASK_TIMEOUT_MS);
+    pendingImgTasks.set(taskId, { node, imgSrc: imgInfo.src, timeoutId, retries });
+
     browser.runtime
-        .sendMessage({ type: "detectImg", image: img })
+        .sendMessage({ type: "detectImg", image: imgInfo })
         .catch((error) => {
+            finishImgTask(taskId);
             console.error("PordaAI: could not send image for detection:", error);
         });
 };
 
 
+const createCanvas = (width, height) => {
+    if (typeof OffscreenCanvas === "function") {
+        try {
+            const canvas = new OffscreenCanvas(width, height);
+            if (canvas.getContext("2d")) return canvas;
+        } catch (_) {}
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+};
+
 async function drawImage(nodeSrc, newWidth, newHeight) {
-    const imgDrawingCanva = new OffscreenCanvas(newWidth, newHeight);
+    const imgDrawingCanva = createCanvas(newWidth, newHeight);
     const imgDrawingCtx = imgDrawingCanva.getContext("2d");
 
     const img = new Image();
@@ -37,11 +75,18 @@ async function drawImage(nodeSrc, newWidth, newHeight) {
     imgDrawingCtx.drawImage(img, 0, 0, newWidth, newHeight);
 
     try {
-        // Attempting to convert the canvas to a Blob
-        const blob = await imgDrawingCanva.convertToBlob({
-            type: "image/jpeg", // or "image/webp" for smaller file sizes
-            quality: 0.5, // A number between 0 (low quality) and 1 (high quality)
-        });
+        const blob = imgDrawingCanva.convertToBlob
+            ? await imgDrawingCanva.convertToBlob({
+                  type: "image/jpeg",
+                  quality: 0.5,
+              })
+            : await new Promise((resolve, reject) =>
+                  imgDrawingCanva.toBlob(
+                      (b) => (b ? resolve(b) : reject(new Error("toBlob failed"))),
+                      "image/jpeg",
+                      0.5
+                  )
+              );
 
         const framedataurl = URL.createObjectURL(blob);
         return framedataurl;
@@ -55,8 +100,22 @@ async function drawImage(nodeSrc, newWidth, newHeight) {
 }
 
 const generateUUID = async () => {
-  return crypto.randomUUID();
-}
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
 
 const viewPosition = (elem) => {
   const rect = elem.getBoundingClientRect();
@@ -72,7 +131,9 @@ const viewPosition = (elem) => {
 export const sendImgForDetection = async (
     node,
     imgSrc = null,
-    isBackgroundImg = null
+    isBackgroundImg = null,
+    forceNewTask = false,
+    retries = 0
 ) => {
     //node.style.opacity = '0';
     try {
@@ -122,14 +183,24 @@ export const sendImgForDetection = async (
         node.classList.add("porda-checked")
         node.classList.add("porda-filter")
         node.dataset.UnderProcessing = "true";
-        let taskID = await generateUUID()
-        if (!node.dataset.PordaTaskId) {
+        let taskID;
+        if (!forceNewTask && node.dataset.PordaTaskId) {
+            taskID = node.dataset.PordaTaskId;
+        } else {
+            taskID = await generateUUID();
             node.dataset.PordaTaskId = taskID;
         }
-        else{
-            taskID = node.dataset.PordaTaskId;
+
+        // Page-generated blob:/data: URLs exist only in the content script's
+        // origin; send the bytes so the background page can decode them.
+        let imagePayload = null;
+        if (/^(blob:|data:)/i.test(nodeSrc)) {
+            try {
+                const response = await fetch(nodeSrc);
+                if (response.ok) imagePayload = await response.blob();
+            } catch (_) {}
         }
-        
+
         const imgInfo = {
             src: nodeSrc,
             width: node.width || node.naturalWidth,
@@ -138,9 +209,10 @@ export const sendImgForDetection = async (
             taburl: senderTabResponse.url,
             taskid: taskID,
             viewPosition: node.getBoundingClientRect().top,
+            imagePayload,
         };
 
-        sendImgBackground(imgInfo);
+        sendImgBackground(imgInfo, node, retries);
 
         node.dataset.UnderProcessing = "true";
         node.dataset.PordaCondition = "Seding to background";
@@ -168,7 +240,8 @@ browser.runtime.onMessage.addListener((message) => {
 
 const putCover = async (response) => {
 
-    const taskId = response.taskId
+    const taskId = response.taskId;
+    finishImgTask(taskId);
     const finalResult = response.result
     const result = finalResult[0];
     const settings = finalResult[1];
@@ -216,16 +289,14 @@ const putCover = async (response) => {
         return;
     }
 
-    if (false){ //result === "request-reobserve") {
+    if (result === "request-reobserve") {
         node.dataset.PordaCondition = "request-reobserve";
         node.dataset.PordaStep = "got-result-request-reobserve";
-       
+
         delete node.dataset?.pordaDone;
         delete node.dataset?.PordaResult;
         delete node.dataset?.currentTabid;
         delete node.dataset?.currentTaburl;
-
-        //console.log("request-reobserve")
         return;
     } else if (result === "ImageDetectionOff") {
         //node.style.opacity = '1';
@@ -234,6 +305,11 @@ const putCover = async (response) => {
 
         node.dataset.PordaCondition = "ImgDetectionOff";
         //console.log("ImageDeetectionOff")
+        return;
+    } else if (!Array.isArray(result) || result.length < 4) {
+        delete node.dataset?.PordaCondition;
+        delete node.dataset?.pordaDone;
+        delete node.dataset?.PordaResult;
         return;
     } else {
         let boxes_data = Object.values(result[0]);

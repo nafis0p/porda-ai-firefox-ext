@@ -5,14 +5,15 @@ let pordaSettings;
 let imgBuffer;
 let porda;
 let isProcessingFrame = false;
-const videoFrameImage = new Image();
 
-export const setupDetection = async (settings) => {
+export const setupDetection = (settings) => {
 	pordaSettings = settings;
-	porda = new PordaDetector(settings);
-	await porda.initModel();
 	imgBuffer = new ImgCacheBuffer(settings);
+	porda = new PordaDetector(settings);
+	// Model loading is lazy: PordaDetector.detect() calls initModel() on demand.
 };
+
+export const flushDetectionCache = () => imgBuffer?.saveCache();
 
 export const updateDetectionSettings = (settings) => {
 	pordaSettings = settings;
@@ -23,6 +24,9 @@ export const updateDetectionSettings = (settings) => {
 export const getDetectionSettings = () => pordaSettings;
 
 export const detectTheImage = (request, sender) => {
+	if (!imgBuffer) {
+		return;
+	}
 	imgBuffer.enqueue(request.image, sender);
 };
 
@@ -57,8 +61,47 @@ const sendVideoResultToTab = (request, sender, result) => {
 		});
 };
 
-export const handleVideoFrame = (request, sender) => {
-	const framedataurl = request.frame;
+const decodeVideoFrame = async (framePayload) => {
+	if (framePayload instanceof Blob) {
+		if (typeof createImageBitmap === "function") {
+			const bitmap = await createImageBitmap(framePayload);
+			return { source: bitmap, cleanup: () => bitmap.close?.() };
+		}
+		const objectUrl = URL.createObjectURL(framePayload);
+		const img = new Image();
+		img.src = objectUrl;
+		await img.decode();
+		return {
+			source: img,
+			cleanup: () => {
+				img.src = "";
+				URL.revokeObjectURL(objectUrl);
+			},
+		};
+	}
+
+	if (framePayload instanceof ArrayBuffer || ArrayBuffer.isView(framePayload)) {
+		const blob = new Blob([framePayload], { type: "image/jpeg" });
+		return decodeVideoFrame(blob);
+	}
+
+	if (typeof framePayload === "string" && framePayload.length > 0) {
+		const img = new Image();
+		img.src = framePayload;
+		await img.decode();
+		return {
+			source: img,
+			cleanup: () => {
+				img.src = "";
+			},
+		};
+	}
+
+	throw new Error("Unsupported video frame payload");
+};
+
+export const handleVideoFrame = async (request, sender) => {
+	const framePayload = request.frame;
 
 	if (isProcessingFrame) {
 		sendVideoResultToTab(request, sender, "processingFrame");
@@ -66,35 +109,24 @@ export const handleVideoFrame = (request, sender) => {
 	}
 	isProcessingFrame = true;
 
-	videoFrameImage.onload = () => {
-		videoFrameImage.onload = null;
-		videoFrameImage.onerror = null;
-		detectOnVideoFrame(videoFrameImage)
-			.then((result) => {
-				isProcessingFrame = false;
-				sendVideoResultToTab(request, sender, result);
-			})
-			.catch(() => {
-				isProcessingFrame = false;
-				sendVideoResultToTab(request, sender, "frameError");
-			})
-			.finally(() => {
-				videoFrameImage.src = "";
-			});
-	};
-	videoFrameImage.onerror = () => {
-		videoFrameImage.onload = null;
-		videoFrameImage.onerror = null;
-		isProcessingFrame = false;
+	let decoded = null;
+	try {
+		decoded = await decodeVideoFrame(framePayload);
+		const result = await detectOnVideoFrame(decoded.source);
+		sendVideoResultToTab(request, sender, result);
+	} catch (error) {
+		console.error("PordaAI: video frame detection failed:", error);
 		sendVideoResultToTab(request, sender, "frameError");
-	};
-	videoFrameImage.src = framedataurl;
+	} finally {
+		decoded?.cleanup?.();
+		isProcessingFrame = false;
+	}
 };
 
 const detectOnVideoFrame = async (frame) => {
 	let porda_result;
 
-	if (!pordaSettings.isDetectVideo || !pordaSettings.pordaAppStatus) {
+	if (!pordaSettings?.isDetectVideo || !pordaSettings?.pordaAppStatus) {
 		porda_result = "VideoDetectionOff";
 	} else {
 		porda_result = await porda.detect(frame, false);
@@ -102,16 +134,16 @@ const detectOnVideoFrame = async (frame) => {
 	return [porda_result, pordaSettings];
 };
 
-export const detectOnImg = async (img) => {
+export const detectOnImg = async (img, explicitRatio = null) => {
 	let porda_result;
 	const shouldDetectImg =
-		pordaSettings.pordaAppStatus &&
-		pordaSettings.isDetectImage &&
-		(pordaSettings.isDetectMale || pordaSettings.isDetectFemale);
+		pordaSettings?.pordaAppStatus &&
+		pordaSettings?.isDetectImage &&
+		(pordaSettings?.isDetectMale || pordaSettings?.isDetectFemale);
 	if (!shouldDetectImg) {
 		porda_result = "ImageDetectionOff";
 	} else {
-		porda_result = await porda.detect(img, true);
+		porda_result = await porda.detect(img, true, undefined, explicitRatio);
 	}
 	return porda_result;
 };

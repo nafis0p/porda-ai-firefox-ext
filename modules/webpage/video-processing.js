@@ -26,6 +26,68 @@ export const updateSettingsVideoProcessing = (settings) => {
     pordaSettings = settings;
 };
 
+const generateUUID = () => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+
+const createVideoFrameCanvas = (width, height) => {
+    if (typeof OffscreenCanvas === "function") {
+        try {
+            const c = new OffscreenCanvas(width, height);
+            if (c.getContext("2d", { alpha: false, willReadFrequently: true })) {
+                return c;
+            }
+        } catch (_) {}
+    }
+    const c = document.createElement("canvas");
+    c.width = width;
+    c.height = height;
+    return c;
+};
+
+const scheduleIdle = (callback) =>
+    typeof requestIdleCallback === "function"
+        ? requestIdleCallback(callback)
+        : setTimeout(callback, 100);
+
+const cancelScheduledIdle = (id) =>
+    typeof cancelIdleCallback === "function"
+        ? cancelIdleCallback(id)
+        : clearTimeout(id);
+
+// Android Firefox < 164 silently draws nothing for hardware-decoded video
+// frames (https://bugzil.la/1526207). Detect an empty/black capture so we
+// don't spend model inference on blank frames.
+const isBlankFrame = (ctx, width, height) => {
+    if (width < 2 || height < 2) return true;
+    const points = [
+        [Math.floor(width / 2), Math.floor(height / 2)],
+        [Math.floor(width / 4), Math.floor(height / 4)],
+        [Math.floor((3 * width) / 4), Math.floor(height / 4)],
+        [Math.floor(width / 4), Math.floor((3 * height) / 4)],
+        [Math.floor((3 * width) / 4), Math.floor((3 * height) / 4)],
+    ];
+    for (const [x, y] of points) {
+        const data = ctx.getImageData(x, y, 1, 1).data;
+        if (data[0] > 3 || data[1] > 3 || data[2] > 3) return false;
+    }
+    return true;
+};
+
 // Delay execution for a given time
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -103,7 +165,7 @@ const cancelVideoDetection = (video) => {
         // console.log("animation frame id removed", video.frameRequestId)
     }
     if (video?.idleCbId) {
-        cancelIdleCallback(video.idleCbId);
+        cancelScheduledIdle(video.idleCbId);
         video.idleCbId = null;
         // console.log("Call back video id removed", video.idleCbId)
     }
@@ -132,8 +194,9 @@ const loadVideoElement = async (video) => {
     }
 
     return new Promise((resolve, reject) => {
-        video.setAttribute("crossorigin", "anonymous");
-
+        // Do NOT force crossorigin="anonymous": on cross-origin videos without
+        // CORS headers that makes the video itself fail to load, and a tainted
+        // canvas still cannot be read back. Let the video play normally.
         if (video.readyState >= 3 && video.videoHeight > 2) {
             video.isLoaded = true;
             addVideoListeners(video);
@@ -203,7 +266,7 @@ const startsCaptutingVideo = async (node) => {
         }
 
         if (!videoFrameDrawingCanva) {
-            videoFrameDrawingCanva = new OffscreenCanvas(newWidth, newHeight);
+            videoFrameDrawingCanva = createVideoFrameCanvas(newWidth, newHeight);
             videoFrameDrawingCtx = videoFrameDrawingCanva.getContext("2d", {
                 alpha: false,
                 willReadFrequently: true,
@@ -228,12 +291,8 @@ const startsCaptutingVideo = async (node) => {
         if (node.idleCbId) {
             //cancelVideoDetection(node);
             detectionCycle(node, newWidth, newHeight);
-            // idleCallbackId = requestIdleCallback(() => {
-            //     detectionCycle(node, newWidth, newHeight);
-            // });
-            // node.idleCbId = idleCallbackId;
         } else {
-            idleCallbackId = requestIdleCallback(() => {
+            idleCallbackId = scheduleIdle(() => {
                 detectionCycle(node, newWidth, newHeight);
             });
             node.idleCbId = idleCallbackId;
@@ -266,21 +325,20 @@ export const readyVideoElementForProcessing = async (node, isfb) => {
 // each frame gets a taskId, the background page answers later with a
 // separate "videoFrameDetectionResult" message carrying that taskId.
 const VIDEO_TASK_TIMEOUT_MS = 5000;
-const pendingVideoTasks = new Map(); // taskId -> { video, frameUrl, timeoutId }
+const pendingVideoTasks = new Map(); // taskId -> { video, timeoutId }
 
-// Remove a pending task: free its blob URL and release the frame slot
+// Remove a pending task and release the frame slot
 const finishVideoTask = (taskId) => {
     const task = pendingVideoTasks.get(taskId);
     if (!task) return null;
     clearTimeout(task.timeoutId);
-    URL.revokeObjectURL(task.frameUrl);
     pendingVideoTasks.delete(taskId);
     isProcessingFrame = false;
     return task;
 };
 
-const sendFrameBackground = (frameurl, video) => {
-    const taskId = crypto.randomUUID();
+const sendFrameBackground = (frameBlob, video) => {
+    const taskId = generateUUID();
     video.dataset.PordaVideoTaskId = taskId; // last frame task sent for this video
 
     // Safety net: if no result ever comes back (background restarted, message lost),
@@ -289,12 +347,14 @@ const sendFrameBackground = (frameurl, video) => {
         () => finishVideoTask(taskId),
         VIDEO_TASK_TIMEOUT_MS
     );
-    pendingVideoTasks.set(taskId, { video, frameUrl: frameurl, timeoutId });
+    pendingVideoTasks.set(taskId, { video, timeoutId });
 
+    // Send the Blob directly (Firefox supports structured-cloned Blobs in runtime messaging;
+    // host-page blob: URLs cannot be fetched cross-origin from the background page).
     browser.runtime
         .sendMessage({
             type: "detectVideoFrame",
-            frame: frameurl,
+            frame: frameBlob,
             taskid: taskId,
         })
         .catch(() => {
@@ -355,12 +415,17 @@ const detectionCycle = async (video, width, height) => {
                 try {
                     isProcessingFrame = true;
                     videoFrameDrawingCtx.drawImage(video, 0, 0, width, height);
-                    const blob = await canvastoBlob(videoFrameDrawingCanva);
-                    const framedataurl = URL.createObjectURL(blob);
+                    if (isBlankFrame(videoFrameDrawingCtx, width, height)) {
+                        // Android's broken video readback produces an empty
+                        // canvas; skip this frame instead of inferring nothing.
+                        isProcessingFrame = false;
+                    } else {
+                        const blob = await canvastoBlob(videoFrameDrawingCanva);
 
-                    // isProcessingFrame is released when the result
-                    // (or timeout / send error) for this task comes back.
-                    sendFrameBackground(framedataurl, video);
+                        // isProcessingFrame is released when the result
+                        // (or timeout / send error) for this task comes back.
+                        sendFrameBackground(blob, video);
+                    }
                 } catch (er) {
                     isProcessingFrame = false;
                       console.error("Canvas is tainted, cannot create blob", er);
@@ -413,10 +478,14 @@ const putCoverOnVideoAsResult = (response, video) => {
         return;
     }
 
+    if (!Array.isArray(response) || response.length < 2) {
+        return;
+    }
+
     const result = response[0];
     pordaSettings = response[1];
 
-    if (!pordaSettings.pordaAppStatus) {
+    if (!pordaSettings?.pordaAppStatus || !Array.isArray(result) || result.length < 3) {
         if (video_canva) {
             video_canva.clearRect(0, 0, video.clientWidth, video.clientHeight); // clean canvas
         }
@@ -433,7 +502,7 @@ const putCoverOnVideoAsResult = (response, video) => {
     for (let i = 0; i < scores_data.length; ++i) {
         let score = scores_data[i] * 100;
         if (
-            pordaSettings.targetClasses.includes(classes_data[i]) &&
+            (pordaSettings.targetClasses || []).includes(classes_data[i]) &&
             score > pordaSettings.accuracyScoreNumberVideo
         ) {
             hasObject = true;

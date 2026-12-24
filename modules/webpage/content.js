@@ -10,8 +10,7 @@ import {
   runObserving,
   settingsUpdate,
   settingsUpdateListner,
-  getscriptsTabid,
-  checkIfTabIsActive
+  getscriptsTabid
 } from "./mediaMutation";
 
 const getSenderTabId = async () => {
@@ -25,10 +24,11 @@ const getSenderTabId = async () => {
 
 async function runCommon() {
   try {
+    if (window.self !== window.top) return;
+
     const settings = await fetchPordaStoredSettings();
     const tabid = await getSenderTabId();
 
-    if (window.self !== window.top) return;
     if (!settings.pordaAppStatus) {
       return;
     }

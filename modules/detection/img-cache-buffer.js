@@ -11,9 +11,10 @@ export default class ImgCacheBuffer {
         this.minTimeNotToEvict = 120000; //2min
         this.maxTimeToEvict = 17280000; //2days
 
-        this.savingCache = 100;
+        this.savingCache = 20;
         this.savingImgCount = 0;
-        this.loadCache(); //load saved cache
+        this._saveTimer = null;
+        this.cacheReady = this.loadCache(); // load saved cache from browser.storage.local
 
         this.originalImgQueue = [];
         this.loadedImgQueue = [];
@@ -37,22 +38,53 @@ export default class ImgCacheBuffer {
         this.settings = { ...this.settings, ...newSettings };
     }
 
-    saveCache() {
-        localStorage.setItem("pordaAiImageCache", JSON.stringify(this.cache));
+    scheduleSaveCache() {
+        if (this._saveTimer) return;
+        // Short debounce: Android can kill the background event page at any time.
+        this._saveTimer = setTimeout(() => {
+            this._saveTimer = null;
+            this.saveCache();
+        }, 500);
     }
 
-    loadCache() {
-        const cachedData = localStorage.getItem("pordaAiImageCache");
-        if (cachedData) {
-            this.cache = JSON.parse(cachedData);
-            //console.log("============== chached Img Loaded from storage ==================");
-        } else {
+    async saveCache() {
+        try {
+            await browser.storage.local.set({ pordaAiImageCache: this.cache });
+        } catch (error) {
+            console.warn("PordaAI: could not save image cache:", error);
+        }
+    }
+
+    async loadCache() {
+        try {
+            const stored = await browser.storage.local.get(["pordaAiImageCache"]);
+            if (stored?.pordaAiImageCache && typeof stored.pordaAiImageCache === "object") {
+                this.cache = stored.pordaAiImageCache;
+                return;
+            }
+            // One-time fallback if migrating from legacy localStorage cache.
+            if (typeof localStorage !== "undefined") {
+                const legacy = localStorage.getItem("pordaAiImageCache");
+                if (legacy) {
+                    const parsed = JSON.parse(legacy);
+                    if (parsed && typeof parsed === "object") {
+                        this.cache = parsed;
+                        this.saveCache();
+                    }
+                    localStorage.removeItem("pordaAiImageCache");
+                }
+            }
+        } catch (error) {
+            console.warn("PordaAI: could not load image cache:", error);
             this.cache = {};
         }
     }
 
-    clearCache() {
-        localStorage.removeItem("pordaAiImageCache");
+    async clearCache() {
+        this.cache = {};
+        try {
+            await browser.storage.local.remove("pordaAiImageCache");
+        } catch (_) {}
     }
 
     getCachedImage(imageSrc) {
@@ -76,15 +108,16 @@ export default class ImgCacheBuffer {
     }
     async saveLastImageToCache(imageSrc, result) {
         this.savingImgCount += 1;
-        if (this.savingImgCount >= this.savingCache) {
-            this.saveCache();
-            this.savingImgCount = 0;
-            //console.log("chached Img Saving from storage");
-        }
-
-        ////console.log("==============Saving img==================");
         this.cache[imageSrc] = [result, 1, Date.now()];
         this.evictUnnecessaryImages();
+
+        if (this.savingImgCount >= this.savingCache) {
+            this.savingImgCount = 0;
+            await this.saveCache();
+        } else {
+            // Persist promptly so Android MV3 event-page teardown does not lose recent results.
+            this.scheduleSaveCache();
+        }
     }
 
     evictUnnecessaryImages() {
@@ -164,14 +197,6 @@ export default class ImgCacheBuffer {
     //     return false;
     // }
 
-    async getCurrentTab() {
-        const [tab] = await browser.tabs.query({
-            active: true,
-            currentWindow: true,
-        });
-        return tab ?? null;
-    }
-
     async sendMessageToTabWebpage(img, sender, result) {
         const tabId = sender.tab?.id;
         if (!Number.isInteger(tabId)) return;
@@ -195,16 +220,17 @@ export default class ImgCacheBuffer {
 
 
     async checkCache(originalImg, sender) {
+        await this.cacheReady;
         const cachedImage = this.getCachedImage(originalImg.src);
         if (cachedImage) {
             const result = [cachedImage[0], this.settings];
-            // console.log("Cache hit")
-            this.sendMessageToTabWebpage(originalImg,sender,result)
+            this.sendMessageToTabWebpage(originalImg, sender, result);
             return true;
         }
         return false;
     }
     async checkOnlyCache(originalImg, responseFun) {
+        await this.cacheReady;
         const cachedImage = this.getCachedImage(originalImg.src);
         if (cachedImage) {
             responseFun([cachedImage[0], this.settings]);
@@ -240,7 +266,12 @@ export default class ImgCacheBuffer {
 
         try {
             this.currentLoadCount++;
-            const node = await this.loadImage(img.src, img.tabid, img.taburl);
+            const node = await this.loadImage(
+                img.src,
+                img.tabid,
+                img.taburl,
+                img.imagePayload
+            );
             img.viewPosition
             this.loadedImgQueue.push([node, img, sender]);
              // Sort queue by viewPosition (top to bottom)
@@ -273,59 +304,38 @@ export default class ImgCacheBuffer {
         return false;
     }
 
-    async detectImg(node, originalImg, sender) {
+    async detectImg(loaded, originalImg, sender) {
         this.isCurrentlyDetecting = true;
-        //console.log("original ", this.originalImgQueue.length);
-        //console.log("loadeed ", this.loadedImgQueue.length);
-
-        //console.log(node.src)
 
         try {
-            const currentTab = await this.getCurrentTab();
-            if (!currentTab?.id) {
-                //console.log("Null Current Tab",currentTab)
-                const result = "request-reobserve";
-                 this.sendMessageToTabWebpage(originalImg,sender,[result, this.settings])
-                
+            // Firefox for Android gives every tab its own "window", so
+            // tabs.query({active:true, currentWindow:true}) does not reliably
+            // identify the tab that sent this image. Always detect for the
+            // sender's tab; sendMessageToTabWebpage targets sender.tab.id.
+            if (Object.prototype.hasOwnProperty.call(this.cache, originalImg.src)) {
+                const cached = this.getCachedImage(originalImg.src);
+                this.sendMessageToTabWebpage(originalImg, sender, [
+                    cached[0],
+                    this.settings,
+                ]);
             } else {
-                const cachedImage = this.cache.hasOwnProperty(node.src);
-
-                if (cachedImage) {
-                     this.sendMessageToTabWebpage(originalImg,sender,["detectedAlready", this.settings])
-                
-                } else {
-                    if (
-                        node.dataset.tabid == currentTab.id &&
-                        node.dataset.taburl == currentTab.url
-                    ) {
-                        // this.isfirstDetecting = true;
-                        // console.log(this.isfirstDetecting);
-
-                        const result = await detectOnImg(node);
-
-                         this.sendMessageToTabWebpage(originalImg,sender,[result, this.settings])
-                
-                        //this.saveImageToCache(node.src, result);
-                        this.saveLastImageToCache(originalImg.src, result);
-                    } else {
-                        //console.log("node is not in currentTab so removing node");
-                        const result = "request-reobserve";
-                             this.sendMessageToTabWebpage(originalImg,sender,[result, this.settings])
-                
-                    }
+                const result = await detectOnImg(loaded.source, loaded.ratio);
+                this.sendMessageToTabWebpage(originalImg, sender, [
+                    result,
+                    this.settings,
+                ]);
+                if (Array.isArray(result)) {
+                    this.saveLastImageToCache(originalImg.src, result);
                 }
             }
         } catch (error) {
             console.error("Error in detectImg in Background", error);
-            const result = "error";
-                 this.sendMessageToTabWebpage(originalImg,sender,[result, this.settings])
-                
-
-          
+            this.sendMessageToTabWebpage(originalImg, sender, [
+                "error",
+                this.settings,
+            ]);
         } finally {
-            //meking the generated img clear
-            node.src = "";
-            node = null;
+            loaded?.cleanup?.();
             this.isCurrentlyDetecting = false;
 
             if (this.currentDetectionCount < 1) {
@@ -338,113 +348,133 @@ export default class ImgCacheBuffer {
         }
     }
 
-    async loadImage(imgSrc, tabid, taburl) {
-        // Set the maximum dimension for resizing
+    async loadImage(imgSrc, tabid, taburl, imagePayload = null) {
         const maxDimension = 320;
 
-        // Create an image object
-        const img = new Image();
-        img.setAttribute("crossorigin", "anonymous");
-
-        // Resize image dimensions
         const resizeImage = (imgWidth, imgHeight) => {
             let newWidth = imgWidth;
             let newHeight = imgHeight;
-
-            let maxSize = null;
-            maxSize = Math.max(imgWidth, imgHeight);
+            const maxSize = Math.max(imgWidth, imgHeight);
 
             if (maxSize === imgWidth) {
-                // Width is max
                 newWidth = maxDimension;
                 const downscaleFactor = maxSize / maxDimension;
-                newHeight = Math.round(imgHeight / downscaleFactor);
+                newHeight = Math.max(1, Math.round(imgHeight / downscaleFactor));
             } else {
-                // Height is max
                 newHeight = maxDimension;
                 const downscaleFactor = maxSize / maxDimension;
-                newWidth = Math.round(imgWidth / downscaleFactor);
+                newWidth = Math.max(1, Math.round(imgWidth / downscaleFactor));
             }
 
             const ratio = maxSize / maxDimension;
             return { newWidth, newHeight, ratio };
         };
 
-        return await new Promise((resolve, reject) => {
-            img.onload = () => {
-                let imgWidth = img.width;
-                let imgHeight = img.height;
+        const toLoadedCanvas = (source, rawWidth, rawHeight, cleanupSource = () => {}) => {
+            try {
+                let imgWidth = rawWidth;
+                let imgHeight = rawHeight;
+                if (imgWidth < 2 || imgHeight < 2) {
+                    throw new Error("Image dimensions too small");
+                }
+
+                const maxWidth = 1100;
+                const maxHeight = 800;
+                if (imgWidth > maxWidth || imgHeight > maxHeight) {
+                    const aspectRatio = imgWidth / imgHeight;
+                    if (imgWidth > imgHeight) {
+                        imgWidth = maxWidth;
+                        imgHeight = imgWidth / aspectRatio;
+                    } else {
+                        imgHeight = maxHeight;
+                        imgWidth = imgHeight * aspectRatio;
+                    }
+                }
+
+                let drawWidth = Math.max(1, Math.round(imgWidth));
+                let drawHeight = Math.max(1, Math.round(imgHeight));
+                let ratio = null;
 
                 if (imgWidth > 321 || imgHeight > 321) {
-                    // Define the maximum allowed dimensions
-                    const maxWidth = 1100;
-                    const maxHeight = 800;
-
-                    if (imgWidth > maxWidth || imgHeight > maxHeight) {
-                        const aspectRatio = imgWidth / imgHeight;
-                        if (imgWidth > imgHeight) {
-                            imgWidth = maxWidth;
-                            imgHeight = imgWidth / aspectRatio;
-                        } else {
-                            imgHeight = maxHeight;
-                            imgWidth = imgHeight * aspectRatio;
-                        }
-                    }
-
-                    const { newWidth, newHeight, ratio } = resizeImage(
-                        imgWidth,
-                        imgHeight
-                    );
-
-                    // Create a canvas to draw the resized image
-                    let canvas = document.createElement("canvas");
-                    let ctx = canvas.getContext("2d");
-                    canvas.width = newWidth;
-                    canvas.height = newHeight;
-
-                    if (canvas.width < 2) {
-                        reject(
-                            "when loading img canvas width height is not as image"
-                        );
-                    }
-                    // Draw the image onto the canvas with the new dimensions
-                    ctx.drawImage(img, 0, 0, newWidth, newHeight);
-
-                    // Create a new image element with the resized image
-                    const resizedImg = new Image();
-                    resizedImg.src = canvas.toDataURL("image/jpeg", 0.7);
-                    resizedImg.setAttribute("crossorigin", "anonymous");
-
-                    // Add data attributes
-                    resizedImg.dataset.tabid = tabid;
-                    resizedImg.dataset.taburl = taburl;
-
-                    if (ratio) {
-                        resizedImg.dataset.ratio = ratio;
-                    }
-
-                    // Resolve with the resized image element
-                    resolve(resizedImg);
-                    canvas = null;
-                    ctx = null;
-                    img.src = "";
-                } else {
-                    img.dataset.tabid = tabid;
-                    img.dataset.taburl = taburl;
-                    resolve(img);
+                    const resized = resizeImage(imgWidth, imgHeight);
+                    drawWidth = resized.newWidth;
+                    drawHeight = resized.newHeight;
+                    ratio = resized.ratio;
                 }
-            };
 
-            img.onerror = (e) => {
-                reject(e);
-            };
+                const canvas = document.createElement("canvas");
+                canvas.width = drawWidth;
+                canvas.height = drawHeight;
+                const ctx = canvas.getContext("2d");
+                ctx.drawImage(source, 0, 0, drawWidth, drawHeight);
 
-            // Set the source of the image
-            try {
-                img.src = imgSrc;
-            } catch (e) {
-                reject(e);
+                return {
+                    source: canvas,
+                    ratio,
+                    tabid,
+                    taburl,
+                    cleanup: () => {
+                        canvas.width = 0;
+                        canvas.height = 0;
+                    },
+                };
+            } finally {
+                cleanupSource();
             }
+        };
+
+        const decodeBlob = async (blob) => {
+            if (typeof createImageBitmap === "function") {
+                const bitmap = await createImageBitmap(blob);
+                return toLoadedCanvas(bitmap, bitmap.width, bitmap.height, () => {
+                    bitmap.close?.();
+                });
+            }
+            const objectUrl = URL.createObjectURL(blob);
+            const img = new Image();
+            img.src = objectUrl;
+            await img.decode();
+            return toLoadedCanvas(img, img.width, img.height, () => {
+                img.src = "";
+                URL.revokeObjectURL(objectUrl);
+            });
+        };
+
+        // Content scripts send bytes for page-generated blob:/data: images,
+        // since a page's blob: URL cannot be resolved from the background page.
+        if (imagePayload instanceof Blob) {
+            return await decodeBlob(imagePayload);
+        }
+        if (imagePayload instanceof ArrayBuffer || ArrayBuffer.isView(imagePayload)) {
+            return await decodeBlob(new Blob([imagePayload], { type: "image/jpeg" }));
+        }
+        if (typeof imagePayload === "string" && imagePayload.length > 0) {
+            const img = new Image();
+            img.src = imagePayload;
+            await img.decode();
+            return toLoadedCanvas(img, img.width, img.height, () => {
+                img.src = "";
+            });
+        }
+
+        // Preferred path: fetch using extension host_permissions so remote images
+        // without Access-Control-Allow-Origin headers don't fail or taint the canvas.
+        if (typeof fetch === "function" && /^https?:/i.test(imgSrc)) {
+            try {
+                const response = await fetch(imgSrc);
+                if (response.ok) {
+                    return await decodeBlob(await response.blob());
+                }
+            } catch (_) {
+                // Fall back to HTMLImageElement loading below.
+            }
+        }
+
+        const img = new Image();
+        img.src = imgSrc;
+        await img.decode();
+        return toLoadedCanvas(img, img.width, img.height, () => {
+            img.src = "";
         });
     }
 }
